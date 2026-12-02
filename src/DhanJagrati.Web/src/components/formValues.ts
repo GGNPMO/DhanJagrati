@@ -1,4 +1,25 @@
+import dayjs from 'dayjs'
+import customParseFormat from 'dayjs/plugin/customParseFormat'
 import type { Choice } from '../masters/types'
+
+dayjs.extend(customParseFormat)
+
+/** Typed-date formats accepted by date fields (Indian day-first order). */
+const typedDateFormats = [
+  'DD/MM/YYYY', 'D/M/YYYY', 'DD-MM-YYYY', 'D-M-YYYY', 'DD.MM.YYYY', 'D.M.YYYY',
+  'DD-MMM-YYYY', 'D-MMM-YYYY', 'DD MMM YYYY', 'D MMM YYYY', 'DD/MMM/YYYY', 'YYYY-MM-DD', 'DDMMYYYY',
+]
+
+/** Parses a typed date strictly; returns yyyy-MM-dd or null when the text is not a real date. */
+export function parseTypedDate(text: string): string | null {
+  const value = text.trim()
+  if (!value) return null
+  for (const format of typedDateFormats) {
+    const d = dayjs(value, format, 'en', true)
+    if (d.isValid()) return d.format('YYYY-MM-DD')
+  }
+  return null
+}
 
 export const genderChoices: Choice[] = [
   { value: 'M', label: 'Male' },

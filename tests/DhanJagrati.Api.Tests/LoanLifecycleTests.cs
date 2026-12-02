@@ -63,12 +63,38 @@ public sealed class LoanLifecycleTests(ITestOutputHelper output)
         var memberId = (await api.PostJson("/api/members", new
         {
             memberName = "Test Member", gender = "M", addressLine = "Nagala Aam, Firozabad", dateOfBirth = "1990-05-10",
-            mobileNo = "9876543210", aadhaarNo = "210495299885", guardianName = "Test Guardian"
+            mobileNo = "9876543210", aadhaarNo = "210495299885", panNo = "ABCDE1234F", guardianName = "Test Guardian",
+            socialCategory = "GENERAL", kycDocuments = new[] { "AADHAAR", "PAN" }
         }, 201)).Int("id");
         var member = await api.GetJson($"/api/members/{memberId}");
         Assert.Equal("M000000001", member.Str("memberNo"));
         Assert.Equal("TEST MEMBER", member.Str("memberName"));
-        await api.PostJson("/api/members", new { memberName = "Too Young", gender = "F", addressLine = "X", dateOfBirth = today.AddYears(-10).ToString("yyyy-MM-dd") }, 400);
+        Assert.Equal("GENERAL", member.Str("socialCategory"));
+        Assert.Equal(2, member.GetProperty("kycDocuments").GetArrayLength());
+        await api.PostJson("/api/members", new
+        {
+            memberName = "Too Young", gender = "F", addressLine = "X", dateOfBirth = today.AddYears(-10).ToString("yyyy-MM-dd"),
+            socialCategory = "OBC", kycDocuments = new[] { "VOTER_ID", "RATION_CARD" }
+        }, 400);
+        // Category and at least two KYC documents are mandatory
+        await api.PostJson("/api/members", new { memberName = "No Kyc", gender = "F", addressLine = "X", kycDocuments = new[] { "VOTER_ID" } }, 400);
+        // Aadhaar / PAN can't be reused; the error names the member that already has it
+        var dupAadhaar = await api.PostJson("/api/members", new
+        {
+            memberName = "Dup Aadhaar", gender = "M", addressLine = "X", aadhaarNo = "210495299885",
+            socialCategory = "SC_ST", kycDocuments = new[] { "AADHAAR", "VOTER_ID" }
+        }, 400);
+        Assert.Contains("M000000001", dupAadhaar.GetRawText());
+        var dupPan = await api.PostJson("/api/members", new
+        {
+            memberName = "Dup Pan", gender = "M", addressLine = "X", panNo = "abcde1234f",
+            socialCategory = "SC_ST", kycDocuments = new[] { "PAN", "VOTER_ID" }
+        }, 400);
+        Assert.Contains("M000000001", dupPan.GetRawText());
+        var dups = await api.GetJson("/api/members/duplicates?aadhaarNo=210495299885&panNo=ABCDE1234F");
+        Assert.Equal(2, dups.GetArrayLength());
+        Assert.Equal("M000000001", dups[0].Str("memberNo"));
+        Assert.Equal(0, (await api.GetJson($"/api/members/duplicates?aadhaarNo=210495299885&excludeId={memberId}")).GetArrayLength());
 
         var advisor1 = (await api.PostJson("/api/employees", new { employeeName = "Rupesh Kumar", gender = "M" }, 201)).Int("id");
         var advisor1Code = (await api.GetJson($"/api/employees/{advisor1}")).Str("employeeCode");

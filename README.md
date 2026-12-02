@@ -25,6 +25,8 @@ Run once against a new SQL Server (creates database `DhanJagrati`), then apply t
 sqlcmd -S <server> -d master -U <login> -C -b -i scheema\dhanjagrati.sql
 sqlcmd -S <server> -d DhanJagrati -U <login> -C -b -I -i scheema\dhanjagrati_patches\001_emi_config_saving_interbranch.sql
 sqlcmd -S <server> -d DhanJagrati -U <login> -C -b -I -i scheema\dhanjagrati_patches\002_recovery_settlement.sql
+sqlcmd -S <server> -d DhanJagrati -U <login> -C -b -I -i scheema\dhanjagrati_patches\003_unique_pan.sql
+sqlcmd -S <server> -d DhanJagrati -U <login> -C -b -I -i scheema\dhanjagrati_patches\004_member_category_kyc.sql
 ```
 
 Patches record themselves in `sec.SchemaVersion` and are skipped if already applied. The API requires all patches. Use `-I` (quoted identifiers on); tables with computed columns reject writes without it.

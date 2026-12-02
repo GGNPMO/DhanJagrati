@@ -50,6 +50,10 @@ public sealed class MemberInput
     public int? GroupId { get; set; }
     public int? DesignationId { get; set; }
     public bool IsActive { get; set; } = true;
+    /// <summary>GENERAL / OBC / SC_ST</summary>
+    public string? SocialCategory { get; set; }
+    /// <summary>KYC documents submitted (codes from MemberRepository.KycDocumentCodes); at least two.</summary>
+    public List<string> KycDocuments { get; set; } = [];
 }
 
 public sealed class MemberDetail
@@ -106,6 +110,8 @@ public sealed class MemberDetail
     public bool HasSignature { get; init; }
     public bool IsPhotoVerified { get; init; }
     public bool IsActive { get; init; }
+    public string? SocialCategory { get; init; }
+    public List<string> KycDocuments { get; set; } = [];
 }
 
 public sealed class MemberListItem
@@ -143,6 +149,20 @@ public sealed class MemberSummary
 
 public enum Navigate { First, Previous, Next, Last }
 
+/// <summary>Another member already holding the same Aadhaar or PAN number.</summary>
+public sealed class DuplicateMember
+{
+    /// <summary>aadhaarNo or panNo</summary>
+    public string Field { get; init; } = "";
+    public int MemberId { get; init; }
+    public string MemberNo { get; init; } = "";
+    public string MemberName { get; init; } = "";
+    public string BranchName { get; init; } = "";
+
+    public string Message =>
+        $"{(Field == "panNo" ? "PAN" : "Aadhaar")} already registered for member {MemberNo} - {MemberName} ({BranchName} branch).";
+}
+
 public sealed class MemberRepository(IDbConnectionFactory db)
 {
     /// <summary>Columns written from <see cref="MemberInput"/> (identifiers are code constants).</summary>
@@ -153,7 +173,7 @@ public sealed class MemberRepository(IDbConnectionFactory db)
         "IsHandicapped", "IsSpecialCategory", "OccupationId", "PanNo", "BankId", "IfscCode", "BankAccountNo",
         "AddressLine", "PermanentAddress", "VillageId", "CityId", "StateId", "CountryId", "PinCode", "MobileNo",
         "PhoneNo", "Email", "PassportNo", "NomineeName", "NomineeGuardianName", "NomineeDob", "NomineeRelationId",
-        "KycAadhaar", "KycVoterId", "KycDrivingLicense", "KycOtherProof", "IdProofNo", "GroupId", "DesignationId", "IsActive"
+        "KycAadhaar", "KycVoterId", "KycDrivingLicense", "KycOtherProof", "IdProofNo", "GroupId", "DesignationId", "IsActive", "SocialCategory"
     ];
 
     private const string DetailSelect = """
@@ -166,7 +186,7 @@ public sealed class MemberRepository(IDbConnectionFactory db)
                m.KycAadhaar, m.KycVoterId, m.KycDrivingLicense, m.KycOtherProof, m.IdProofNo, m.GroupId, m.DesignationId,
                CAST(CASE WHEN m.PhotoPath IS NULL THEN 0 ELSE 1 END AS BIT) AS HasPhoto,
                CAST(CASE WHEN m.SignaturePath IS NULL THEN 0 ELSE 1 END AS BIT) AS HasSignature,
-               m.IsPhotoVerified, m.IsActive
+               m.IsPhotoVerified, m.IsActive, m.SocialCategory
         FROM loan.Member m
         JOIN sec.Branch b ON b.BranchId = m.BranchId
         LEFT JOIN loan.Member rm ON rm.MemberId = m.RefMemberId
@@ -190,8 +210,12 @@ public sealed class MemberRepository(IDbConnectionFactory db)
     public async Task<MemberDetail?> GetAsync(int branchId, int id, CancellationToken ct)
     {
         await using var c = await db.OpenAsync(ct);
-        return await c.QuerySingleOrDefaultAsync<MemberDetail>(new CommandDefinition(
+        var member = await c.QuerySingleOrDefaultAsync<MemberDetail>(new CommandDefinition(
             DetailSelect + " WHERE m.MemberId = @id AND m.BranchId = @branchId", new { id, branchId }, cancellationToken: ct));
+        if (member is not null)
+            member.KycDocuments = (await c.QueryAsync<string>(new CommandDefinition(
+                "SELECT DocumentCode FROM loan.MemberKycDocument WHERE MemberId = @id", new { id }, cancellationToken: ct))).AsList();
+        return member;
     }
 
     /// <summary>Lookup by member number in any branch (an advisor may be a member of another branch).</summary>
@@ -237,7 +261,8 @@ public sealed class MemberRepository(IDbConnectionFactory db)
                     {string.Join(", ", Columns.Select(col => "@" + col))})
             """;
         var id = await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition(sql, p, tx, cancellationToken: ct)),
-            "A member with this Aadhaar number already exists.");
+            DuplicateFallback);
+        await SaveKycDocumentsAsync(c, tx, id, input.KycDocuments, ct);
         await tx.CommitAsync(ct);
         return id;
     }
@@ -257,8 +282,25 @@ public sealed class MemberRepository(IDbConnectionFactory db)
                 ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @ModifiedBy
             WHERE MemberId = @Id AND BranchId = @BranchId
             """;
-        return await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition(sql, p, cancellationToken: ct)),
-            "A member with this Aadhaar number already exists.") == 1;
+        await using var tx = c.BeginTransaction();
+        var updated = await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition(sql, p, tx, cancellationToken: ct)), DuplicateFallback);
+        if (updated == 0) return false;
+        await SaveKycDocumentsAsync(c, tx, id, input.KycDocuments, ct);
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
+    /// <summary>Only reached when two users save the same number at the same moment (unique indexes).</summary>
+    private const string DuplicateFallback = "This Aadhaar or PAN number is already registered for another member.";
+
+    private static async Task SaveKycDocumentsAsync(Microsoft.Data.SqlClient.SqlConnection c, System.Data.IDbTransaction tx, int memberId,
+        List<string> codes, CancellationToken ct)
+    {
+        await c.ExecuteAsync(new CommandDefinition("DELETE FROM loan.MemberKycDocument WHERE MemberId = @memberId",
+            new { memberId }, tx, cancellationToken: ct));
+        if (codes.Count > 0)
+            await c.ExecuteAsync(new CommandDefinition("INSERT loan.MemberKycDocument (MemberId, DocumentCode) VALUES (@memberId, @code)",
+                codes.Select(code => new { memberId, code }), tx, cancellationToken: ct));
     }
 
     public async Task<bool> DeleteAsync(int branchId, int id, CancellationToken ct)
@@ -313,6 +355,14 @@ public sealed class MemberRepository(IDbConnectionFactory db)
 
     private static readonly string[] Genders = ["M", "F", "O"];
     private static readonly string[] MaritalStatuses = ["SINGLE", "MARRIED", "WIDOWED", "DIVORCED"];
+    private static readonly string[] SocialCategories = ["GENERAL", "OBC", "SC_ST"];
+
+    /// <summary>Documents listed on the application form ("any two of the following").</summary>
+    public static readonly string[] KycDocumentCodes =
+    [
+        "PAN", "VOTER_ID", "AADHAAR", "GRAM_PRADHAN", "KISAN_PASSBOOK", "ARMS_LICENCE",
+        "ELECTRICITY_BILL", "RATION_CARD", "DRIVING_LICENCE", "PASSPORT", "BANK_PASSBOOK", "OTHER"
+    ];
 
     private static void Normalize(MemberInput m)
     {
@@ -337,6 +387,8 @@ public sealed class MemberRepository(IDbConnectionFactory db)
         m.NomineeGuardianName = Text.Clean(m.NomineeGuardianName, upper: true);
         m.RefMemberNo = Text.Clean(m.RefMemberNo, upper: true);
         m.IdProofNo = Text.Clean(m.IdProofNo, upper: true);
+        m.SocialCategory = Text.Clean(m.SocialCategory, upper: true);
+        m.KycDocuments = (m.KycDocuments ?? []).Select(d => d.Trim().ToUpperInvariant()).Where(d => d.Length > 0).Distinct().ToList();
     }
 
     private static async Task ValidateAsync(Microsoft.Data.SqlClient.SqlConnection c, int branchId, MemberInput m, DateOnly today, int? selfId, CancellationToken ct)
@@ -347,6 +399,12 @@ public sealed class MemberRepository(IDbConnectionFactory db)
         v.Required(m.Gender, "gender");
         v.OneOf(m.Gender, Genders, "gender");
         v.OneOf(m.MaritalStatus, MaritalStatuses, "maritalStatus");
+        v.Required(m.SocialCategory, "socialCategory");
+        v.OneOf(m.SocialCategory, SocialCategories, "socialCategory");
+        if (m.KycDocuments.Any(d => !KycDocumentCodes.Contains(d))) v.Add("kycDocuments", "Unknown document type.");
+        else if (m.KycDocuments.Count < 2) v.Add("kycDocuments", "Select at least two documents submitted (as on the application form).");
+        if (m.KycDocuments.Contains("AADHAAR") && m.AadhaarNo is null) v.Add("aadhaarNo", "Enter the Aadhaar number (Aadhaar card is ticked).");
+        if (m.KycDocuments.Contains("PAN") && m.PanNo is null) v.Add("panNo", "Enter the PAN number (PAN card is ticked).");
         v.Required(m.RegistrationDate, "registrationDate");
         v.Required(m.AddressLine, "addressLine");
         v.MaxLength(m.AddressLine, 300, "addressLine");
@@ -391,7 +449,33 @@ public sealed class MemberRepository(IDbConnectionFactory db)
             if (checks.RefOk == 0) v.Add("refMemberNo", "Reference member not found.");
             if (checks.GroupOk == 0) v.Add("groupId", "Group does not belong to this branch.");
             if (checks.GuardianOk == 0) v.Add("guardianRelationId", "Choose S/O, W/O or D/O.");
+
+            // Aadhaar and PAN identify one person: refuse a number already registered to another member (any branch).
+            foreach (var d in await FindDuplicatesAsync(c, m.AadhaarNo, m.PanNo, selfId, ct))
+                v.Add(d.Field, d.Message);
         }
         v.ThrowIfAny();
+    }
+
+    public async Task<IReadOnlyList<DuplicateMember>> FindDuplicatesAsync(string? aadhaarNo, string? panNo, int? excludeId, CancellationToken ct)
+    {
+        await using var c = await db.OpenAsync(ct);
+        return await FindDuplicatesAsync(c, Text.Clean(aadhaarNo)?.Replace(" ", ""), Text.Clean(panNo, upper: true), excludeId, ct);
+    }
+
+    private static async Task<IReadOnlyList<DuplicateMember>> FindDuplicatesAsync(
+        Microsoft.Data.SqlClient.SqlConnection c, string? aadhaarNo, string? panNo, int? excludeId, CancellationToken ct)
+    {
+        if (aadhaarNo is null && panNo is null) return [];
+        var rows = await c.QueryAsync<DuplicateMember>(new CommandDefinition("""
+            SELECT 'aadhaarNo' AS Field, m.MemberId, m.MemberNo, m.MemberName, b.BranchName
+            FROM loan.Member m JOIN sec.Branch b ON b.BranchId = m.BranchId
+            WHERE @aadhaarNo IS NOT NULL AND m.AadhaarNo = @aadhaarNo AND (@excludeId IS NULL OR m.MemberId <> @excludeId)
+            UNION ALL
+            SELECT 'panNo', m.MemberId, m.MemberNo, m.MemberName, b.BranchName
+            FROM loan.Member m JOIN sec.Branch b ON b.BranchId = m.BranchId
+            WHERE @panNo IS NOT NULL AND m.PanNo = @panNo AND (@excludeId IS NULL OR m.MemberId <> @excludeId)
+            """, new { aadhaarNo, panNo, excludeId }, cancellationToken: ct));
+        return rows.AsList();
     }
 }

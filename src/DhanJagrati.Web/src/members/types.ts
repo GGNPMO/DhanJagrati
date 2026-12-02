@@ -51,7 +51,34 @@ export interface MemberDetail {
   hasSignature: boolean
   isPhotoVerified: boolean
   isActive: boolean
+  socialCategory: 'GENERAL' | 'OBC' | 'SC_ST' | null
+  kycDocuments: string[]
 }
+
+/** Another member already registered with the same Aadhaar / PAN. */
+export interface DuplicateMember {
+  field: 'aadhaarNo' | 'panNo'
+  memberId: number
+  memberNo: string
+  memberName: string
+  branchName: string
+}
+
+/** Documents listed on the application form ("Documents Required: any two of the following"). */
+export const kycDocumentChoices = [
+  { value: 'PAN', label: 'PAN Card' },
+  { value: 'VOTER_ID', label: 'Voter ID Card' },
+  { value: 'AADHAAR', label: 'Aadhaar Card' },
+  { value: 'GRAM_PRADHAN', label: 'Gram Pradhan Certificate (address)' },
+  { value: 'KISAN_PASSBOOK', label: 'Kisan Pass Book' },
+  { value: 'ARMS_LICENCE', label: 'Arms Licence' },
+  { value: 'ELECTRICITY_BILL', label: 'Electricity Bill' },
+  { value: 'RATION_CARD', label: 'Ration Card (with photo)' },
+  { value: 'DRIVING_LICENCE', label: 'Driving Licence' },
+  { value: 'PASSPORT', label: 'Passport' },
+  { value: 'BANK_PASSBOOK', label: 'Bank Pass Book (with photo)' },
+  { value: 'OTHER', label: 'Other' },
+]
 
 export interface MemberListItem {
   id: number

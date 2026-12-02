@@ -1,6 +1,8 @@
 import { Checkbox, NumberInput, Select, Textarea, TextInput } from '@mantine/core'
 import { DateInput } from '@mantine/dates'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
+import { formatDate } from './format'
+import { parseTypedDate } from './formValues'
 import { Controller, type Control, type FieldValues, type Path } from 'react-hook-form'
 import type { MasterRow } from '../api/types'
 import type { Choice } from '../masters/types'
@@ -19,8 +21,10 @@ interface BaseProps<T extends FieldValues> {
 
 const requiredRule = (required?: boolean) => ({ required: required ? 'Required' : false })
 
-export function TextField<T extends FieldValues>(props: BaseProps<T> & { maxLength?: number; placeholder?: string; multiline?: boolean }) {
-  const { control, name, label, required, disabled, description, maxLength, placeholder, multiline } = props
+export function TextField<T extends FieldValues>(
+  props: BaseProps<T> & { maxLength?: number; placeholder?: string; multiline?: boolean; onBlurValue?: (value: string) => void },
+) {
+  const { control, name, label, required, disabled, description, maxLength, placeholder, multiline, onBlurValue } = props
   return (
     <Controller
       control={control}
@@ -37,7 +41,10 @@ export function TextField<T extends FieldValues>(props: BaseProps<T> & { maxLeng
           error: fieldState.error?.message,
           value: (field.value as string | null) ?? '',
           onChange: (e: { currentTarget: { value: string } }) => field.onChange(e.currentTarget.value),
-          onBlur: field.onBlur,
+          onBlur: () => {
+            field.onBlur()
+            onBlurValue?.(String(field.value ?? ''))
+          },
         }
         return multiline ? <Textarea {...common} autosize minRows={2} maxRows={4} /> : <TextInput {...common} />
       }}
@@ -73,8 +80,13 @@ export function NumberField<T extends FieldValues>(props: BaseProps<T> & { min?:
   )
 }
 
+/**
+ * Date picker that also accepts typed dates (16/11/2003, 16-11-2003, 16-Nov-2003 ...).
+ * Text that is not a real date, or is outside min/max, is reported under the field.
+ */
 export function DateField<T extends FieldValues>(props: BaseProps<T> & { maxDate?: string; minDate?: string }) {
   const { control, name, label, required, disabled, description, maxDate, minDate } = props
+  const [typedError, setTypedError] = useState<string | null>(null)
   return (
     <Controller
       control={control}
@@ -86,10 +98,24 @@ export function DateField<T extends FieldValues>(props: BaseProps<T> & { maxDate
           withAsterisk={required}
           disabled={disabled}
           description={description}
-          error={fieldState.error?.message}
+          placeholder="DD/MM/YYYY"
+          error={typedError ?? fieldState.error?.message}
           value={(field.value as string | null) ?? null}
-          onChange={field.onChange}
-          onBlur={field.onBlur}
+          onChange={(value) => {
+            setTypedError(null)
+            field.onChange(value)
+          }}
+          onBlur={(e) => {
+            field.onBlur()
+            const text = e.currentTarget.value.trim()
+            if (!text) return setTypedError(null)
+            const parsed = parseTypedDate(text)
+            if (!parsed) setTypedError('Enter a valid date as DD/MM/YYYY')
+            else if (maxDate && parsed > maxDate) setTypedError(`Date cannot be after ${formatDate(maxDate)}`)
+            else if (minDate && parsed < minDate) setTypedError(`Date cannot be before ${formatDate(minDate)}`)
+            else setTypedError(null)
+          }}
+          dateParser={(text) => parseTypedDate(text)}
           valueFormat="DD-MMM-YYYY"
           maxDate={maxDate}
           minDate={minDate}

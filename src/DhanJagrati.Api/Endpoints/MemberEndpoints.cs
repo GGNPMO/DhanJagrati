@@ -22,6 +22,10 @@ public static class MemberEndpoints
         g.MapGet("/lookup", async (string memberNo, MemberRepository repo, CancellationToken ct) =>
             await repo.FindByNumberAsync(memberNo, ct) is { } m ? Results.Ok(m) : Results.NotFound());
 
+        // Early warning while typing: other members (any branch) already holding this Aadhaar / PAN
+        g.MapGet("/duplicates", (string? aadhaarNo, string? panNo, int? excludeId, MemberRepository repo, CancellationToken ct) =>
+            repo.FindDuplicatesAsync(aadhaarNo, panNo, excludeId, ct));
+
         g.MapGet("/navigate", async (Navigate direction, string? from, HttpContext http, MemberRepository repo, CancellationToken ct) =>
             await repo.NavigateAsync(http.Session().BranchId, direction, from, ct) is { } id ? Results.Ok(new { id }) : Results.NotFound());
 

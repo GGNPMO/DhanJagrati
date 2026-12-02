@@ -1,11 +1,12 @@
-import { Alert, Badge, Button, Checkbox, Grid, Group, Modal, SimpleGrid, Stack, Text, TextInput } from '@mantine/core'
+import { Alert, Badge, Button, Checkbox, Grid, Group, Modal, Radio, SimpleGrid, Stack, Text, TextInput } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
 import { PageHeader } from '../components/PageHeader'
-import { useForm, useWatch } from 'react-hook-form'
+import { Controller, useForm, useWatch } from 'react-hook-form'
 import { useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
-import { errorMessage } from '../api/client'
+import { api, errorMessage, query } from '../api/client'
 import { useMe } from '../auth/session'
-import { CheckField, DateField, LookupField, NumberField, SelectField, TextField } from '../components/fields'
+import { CheckField, DateField, LookupField, SelectField, TextField } from '../components/fields'
 import { ageOn, fromNum, fromSel, fromStr, genderChoices, toNum, toSel, toStr } from '../components/formValues'
 import { formatDate } from '../components/format'
 import { RecordToolbar } from '../components/RecordToolbar'
@@ -13,9 +14,14 @@ import { SearchModal } from '../components/SearchModal'
 import { Section } from '../components/Section'
 import { useRecordController } from '../components/useRecordController'
 import { MemberPhotoPanel } from './MemberPhotoPanel'
-import type { MemberDetail, MemberListItem } from './types'
+import { kycDocumentChoices, type DuplicateMember, type MemberDetail, type MemberListItem } from './types'
 
 const maritalChoices = ['SINGLE', 'MARRIED', 'WIDOWED', 'DIVORCED'].map((v) => ({ value: v, label: v }))
+const categoryChoices = [
+  { value: 'GENERAL', label: 'General' },
+  { value: 'OBC', label: 'OBC' },
+  { value: 'SC_ST', label: 'SC/ST' },
+]
 
 type MemberForm = {
   fileNo: string
@@ -63,6 +69,8 @@ type MemberForm = {
   groupId: string | null
   designationId: string | null
   isActive: boolean
+  socialCategory: string | null
+  kycDocuments: string[]
 }
 
 const textKeys = [
@@ -83,7 +91,7 @@ function emptyMember(): MemberForm {
   for (const k of textKeys) form[k] = ''
   for (const k of selectKeys) form[k] = null
   for (const k of boolKeys) form[k] = k === 'isActive'
-  return { ...(form as MemberForm), registrationDate: null, gender: null, dateOfBirth: null, monthlyIncome: '', maritalStatus: null, nomineeDob: null }
+  return { ...(form as MemberForm), registrationDate: null, gender: null, dateOfBirth: null, monthlyIncome: '', maritalStatus: null, nomineeDob: null, socialCategory: null, kycDocuments: [] }
 }
 
 function toForm(m: MemberDetail): MemberForm {
@@ -99,6 +107,8 @@ function toForm(m: MemberDetail): MemberForm {
     monthlyIncome: toNum(m.monthlyIncome),
     maritalStatus: m.maritalStatus,
     nomineeDob: m.nomineeDob,
+    socialCategory: m.socialCategory,
+    kycDocuments: m.kycDocuments ?? [],
   }
 }
 
@@ -115,6 +125,8 @@ function toPayload(f: MemberForm) {
     monthlyIncome: fromNum(f.monthlyIncome),
     maritalStatus: f.maritalStatus,
     nomineeDob: f.nomineeDob,
+    socialCategory: f.socialCategory,
+    kycDocuments: f.kycDocuments,
   }
 }
 
@@ -146,6 +158,30 @@ export function MemberPage() {
   const [stateId, dob, regDate, nomineeDob] = useWatch({ control: c, name: ['stateId', 'dateOfBirth', 'registrationDate', 'nomineeDob'] })
   const today = me?.today
 
+  /** Warn as soon as the user leaves the field if another member already has this Aadhaar / PAN (the server re-checks on save). */
+  const checkDuplicate = async (field: 'aadhaarNo' | 'panNo', raw: string) => {
+    const value = field === 'panNo' ? raw.trim().toUpperCase() : raw.replace(/\s/g, '')
+    if (ro || !value || (field === 'aadhaarNo' ? value.length !== 12 : value.length !== 10)) return
+    try {
+      const matches = await api.get<DuplicateMember[]>(`/api/members/duplicates${query({ [field]: value, excludeId: ctl.record?.id })}`)
+      const hit = matches.find((m) => m.field === field)
+      const label = field === 'panNo' ? 'PAN' : 'Aadhaar'
+      if (hit) {
+        form.setError(field, { message: `${label} already registered for member ${hit.memberNo} - ${hit.memberName} (${hit.branchName}).` })
+        notifications.show({
+          color: 'red',
+          title: `Duplicate ${label} number`,
+          message: `${value} is already registered for ${hit.memberNo} - ${hit.memberName} in ${hit.branchName} branch.`,
+          autoClose: 8000,
+        })
+      } else {
+        form.clearErrors(field)
+      }
+    } catch {
+      // Ignored here: the save request validates again.
+    }
+  }
+
   return (
     <Stack gap="md">
       <PageHeader
@@ -175,8 +211,24 @@ export function MemberPage() {
       <Section title="Transaction Details">
         <SimpleGrid cols={{ base: 1, sm: 2, md: 5 }}>
           <TextInput label="Member Id" value={ctl.record?.memberNo ?? (ctl.mode === 'new' ? '(new)' : '')} readOnly />
-          <TextField control={c} name="fileNo" label="File No" disabled={ro} maxLength={20} />
-          <TextField control={c} name="aadhaarNo" label="Aadhaar No." disabled={ro} maxLength={14} />
+          <TextField
+            control={c}
+            name="aadhaarNo"
+            label="Aadhaar No."
+            disabled={ro}
+            maxLength={14}
+            placeholder="12 digits"
+            onBlurValue={(v) => checkDuplicate('aadhaarNo', v)}
+          />
+          <TextField
+            control={c}
+            name="panNo"
+            label="PAN No."
+            disabled={ro}
+            maxLength={10}
+            placeholder="ABCDE1234F"
+            onBlurValue={(v) => checkDuplicate('panNo', v)}
+          />
           <DateField control={c} name="registrationDate" label="Reg. Date" disabled={ro} maxDate={today} description={ctl.mode === 'new' ? 'Blank = login date' : undefined} />
           <TextInput label="Branch" value={ctl.record?.branchName ?? me?.branchName ?? ''} readOnly />
         </SimpleGrid>
@@ -190,14 +242,14 @@ export function MemberPage() {
                 <Grid.Col span={{ base: 4, sm: 2 }}>
                   <LookupField control={c} name="salutationId" label="Title" entity="salutations" labelKey="salutationName" filter={(r) => !r.isRelation} disabled={ro} />
                 </Grid.Col>
-                <Grid.Col span={{ base: 8, sm: 6 }}>
+                <Grid.Col span={{ base: 8, sm: 5 }}>
                   <TextField control={c} name="memberName" label="Name" required disabled={ro} maxLength={100} />
                 </Grid.Col>
-                <Grid.Col span={{ base: 6, sm: 2 }}>
-                  <TextInput label="Age" value={ageOn(dob, regDate ?? today)} readOnly />
-                </Grid.Col>
-                <Grid.Col span={{ base: 6, sm: 2 }}>
+                <Grid.Col span={{ base: 8, sm: 3 }}>
                   <DateField control={c} name="dateOfBirth" label="DOB" disabled={ro} maxDate={today} />
+                </Grid.Col>
+                <Grid.Col span={{ base: 4, sm: 2 }}>
+                  <TextInput label="Age" value={ageOn(dob, regDate ?? today)} readOnly />
                 </Grid.Col>
                 <Grid.Col span={{ base: 4, sm: 2 }}>
                   <LookupField control={c} name="guardianRelationId" label="Relation" entity="salutations" labelKey="salutationName" filter={(r) => Boolean(r.isRelation)} disabled={ro} />
@@ -206,13 +258,10 @@ export function MemberPage() {
                   <TextField control={c} name="guardianName" label="Guardian Name" disabled={ro} maxLength={100} />
                 </Grid.Col>
                 <Grid.Col span={{ base: 12, sm: 3 }}>
-                  <NumberField control={c} name="monthlyIncome" label="Monthly Income" disabled={ro} min={0} />
+                  <LookupField control={c} name="occupationId" label="Occupation" entity="occupations" labelKey="occupationName" disabled={ro} />
                 </Grid.Col>
                 <Grid.Col span={{ base: 12, sm: 3 }}>
                   <SelectField control={c} name="maritalStatus" label="Marital Status" data={maritalChoices} disabled={ro} />
-                </Grid.Col>
-                <Grid.Col span={{ base: 12, sm: 6 }}>
-                  <TextField control={c} name="motherName" label="Mother Name" disabled={ro} maxLength={100} />
                 </Grid.Col>
                 <Grid.Col span={{ base: 6, sm: 3 }}>
                   <SelectField control={c} name="gender" label="Gender" required data={genderChoices} disabled={ro} />
@@ -220,15 +269,27 @@ export function MemberPage() {
                 <Grid.Col span={{ base: 6, sm: 3 }}>
                   <LookupField control={c} name="religionId" label="Religion" entity="religions" labelKey="religionName" disabled={ro} />
                 </Grid.Col>
-                <Grid.Col span={12}>
-                  <Group gap="lg">
-                    <Text size="sm" fw={500}>
-                      Category
-                    </Text>
-                    <CheckField control={c} name="isSeniorCitizen" label="Senior Citizen" disabled={ro} />
-                    <CheckField control={c} name="isHandicapped" label="Handicapped" disabled={ro} />
-                    <CheckField control={c} name="isSpecialCategory" label="Special" disabled={ro} />
-                  </Group>
+                <Grid.Col span={{ base: 12, sm: 6 }}>
+                  <Controller
+                    control={c}
+                    name="socialCategory"
+                    rules={{ required: 'Choose the category' }}
+                    render={({ field, fieldState }) => (
+                      <Radio.Group
+                        label="Category"
+                        withAsterisk
+                        value={field.value ?? ''}
+                        onChange={field.onChange}
+                        error={fieldState.error?.message}
+                      >
+                        <Group gap="lg" mt={8}>
+                          {categoryChoices.map((o) => (
+                            <Radio key={o.value} value={o.value} label={o.label} disabled={ro} />
+                          ))}
+                        </Group>
+                      </Radio.Group>
+                    )}
+                  />
                 </Grid.Col>
               </Grid>
             </Section>
@@ -279,71 +340,75 @@ export function MemberPage() {
               </Grid>
             </Section>
 
-            <SimpleGrid cols={{ base: 1, md: 2 }}>
-              <Section
-                title="Nominee Details"
-                right={
-                  !ro && (
-                    <Button
-                      size="compact-xs"
-                      variant="white"
-                      onClick={() => form.setValue('nomineeName', form.getValues('guardianName'), { shouldDirty: true })}
-                    >
-                      Same as guardian
-                    </Button>
-                  )
-                }
-              >
-                <Grid gap="sm">
-                  <Grid.Col span={12}>
-                    <TextField control={c} name="nomineeName" label="Name" disabled={ro} maxLength={100} />
-                  </Grid.Col>
-                  <Grid.Col span={12}>
-                    <TextField control={c} name="nomineeGuardianName" label="Guardian Name" disabled={ro} maxLength={100} />
-                  </Grid.Col>
-                  <Grid.Col span={3}>
-                    <TextInput label="Age" value={ageOn(nomineeDob, today)} readOnly />
-                  </Grid.Col>
-                  <Grid.Col span={9}>
-                    <DateField control={c} name="nomineeDob" label="DOB" disabled={ro} maxDate={today} />
-                  </Grid.Col>
-                  <Grid.Col span={6}>
-                    <LookupField control={c} name="nomineeRelationId" label="Relation" entity="relations" labelKey="relationName" disabled={ro} />
-                  </Grid.Col>
-                  <Grid.Col span={6}>
-                    <TextField control={c} name="refMemberNo" label="Ref Member No" disabled={ro} maxLength={20} />
-                  </Grid.Col>
-                </Grid>
-              </Section>
-
-              <Section title="Know Your Customer">
-                <Group gap="md" mb="xs">
-                  <CheckField control={c} name="kycAadhaar" label="Aadhaar Card" disabled={ro} />
-                  <CheckField control={c} name="kycVoterId" label="Voter Id" disabled={ro} />
-                  <CheckField control={c} name="kycDrivingLicense" label="Driving License" disabled={ro} />
-                  <CheckField control={c} name="kycOtherProof" label="Other Proof" disabled={ro} />
-                </Group>
-                <Stack gap="sm">
+            <Section title="Documents submitted (any two required)">
+              <Controller
+                control={c}
+                name="kycDocuments"
+                rules={{ validate: (v) => (v?.length ?? 0) >= 2 || 'Select at least two documents submitted.' }}
+                render={({ field, fieldState }) => (
+                  <Checkbox.Group value={field.value ?? []} onChange={field.onChange} error={fieldState.error?.message}>
+                    <SimpleGrid cols={{ base: 1, xs: 2, md: 3 }} spacing="xs" verticalSpacing="xs" mb={4}>
+                      {kycDocumentChoices.map((d, i) => (
+                        <Checkbox key={d.value} value={d.value} label={`${i + 1}. ${d.label}`} disabled={ro} />
+                      ))}
+                    </SimpleGrid>
+                  </Checkbox.Group>
+                )}
+              />
+              <Grid gap="sm" mt="sm">
+                <Grid.Col span={{ base: 12, sm: 4 }}>
+                  <TextField control={c} name="idProofNo" label="Other ID Proof No" disabled={ro} maxLength={30} />
+                </Grid.Col>
+                <Grid.Col span={{ base: 12, sm: 4 }}>
                   <LookupField control={c} name="groupId" label="Group Name" entity="groups" labelKey="groupName" disabled={ro} />
+                </Grid.Col>
+                <Grid.Col span={{ base: 12, sm: 4 }}>
                   <LookupField control={c} name="designationId" label="Designation" entity="designations" labelKey="designationName" disabled={ro} />
-                  <TextField control={c} name="idProofNo" label="ID Proof No" disabled={ro} maxLength={30} />
-                </Stack>
-              </Section>
-            </SimpleGrid>
+                </Grid.Col>
+              </Grid>
+            </Section>
           </Stack>
         </Grid.Col>
 
         <Grid.Col span={{ base: 12, lg: 4 }}>
           <Stack gap="md">
-            <Section title="Bank Details">
-              <Stack gap="sm">
-                <TextField control={c} name="panNo" label="PAN No" disabled={ro} maxLength={10} />
-                <LookupField control={c} name="bankId" label="Bank Name" entity="banks" labelKey="bankName" disabled={ro} />
-                <TextField control={c} name="ifscCode" label="IFSC Code" disabled={ro} maxLength={11} />
-                <TextField control={c} name="bankAccountNo" label="Account No" disabled={ro} maxLength={30} />
-                <LookupField control={c} name="occupationId" label="Occupation" entity="occupations" labelKey="occupationName" disabled={ro} />
-                <CheckField control={c} name="isActive" label="Active" disabled={ro} />
-              </Stack>
+            <Section
+              title="Nominee Details"
+              right={
+                !ro && (
+                  <Button
+                    size="compact-xs"
+                    variant="white"
+                    onClick={() => form.setValue('nomineeName', form.getValues('guardianName'), { shouldDirty: true })}
+                  >
+                    Same as guardian
+                  </Button>
+                )
+              }
+            >
+              <Grid gap="sm">
+                <Grid.Col span={12}>
+                  <TextField control={c} name="nomineeName" label="Name" disabled={ro} maxLength={100} />
+                </Grid.Col>
+                <Grid.Col span={12}>
+                  <TextField control={c} name="nomineeGuardianName" label="Guardian Name" disabled={ro} maxLength={100} />
+                </Grid.Col>
+                <Grid.Col span={8}>
+                  <DateField control={c} name="nomineeDob" label="DOB" disabled={ro} maxDate={today} />
+                </Grid.Col>
+                <Grid.Col span={4}>
+                  <TextInput label="Age" value={ageOn(nomineeDob, today)} readOnly />
+                </Grid.Col>
+                <Grid.Col span={6}>
+                  <LookupField control={c} name="nomineeRelationId" label="Relation" entity="relations" labelKey="relationName" disabled={ro} />
+                </Grid.Col>
+                <Grid.Col span={6}>
+                  <TextField control={c} name="refMemberNo" label="Ref Member No" disabled={ro} maxLength={20} />
+                </Grid.Col>
+                <Grid.Col span={12}>
+                  <CheckField control={c} name="isActive" label="Active member" disabled={ro} />
+                </Grid.Col>
+              </Grid>
             </Section>
             {ctl.record && ctl.mode === 'view' && <MemberPhotoPanel member={ctl.record} canEdit={canEdit} canVerify={canManage} />}
           </Stack>
@@ -361,7 +426,7 @@ export function MemberPage() {
         }}
         columns={[
           { label: 'Member No', render: (r) => r.memberNo },
-          { label: 'File No', render: (r) => r.fileNo },
+          { label: 'Aadhaar', render: (r) => r.aadhaarNo },
           { label: 'Name', render: (r) => r.memberName },
           { label: 'Guardian', render: (r) => r.guardianName },
           { label: 'Mobile', render: (r) => r.mobileNo },
