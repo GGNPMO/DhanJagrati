@@ -52,7 +52,9 @@ export interface MemberDetail {
   isPhotoVerified: boolean
   isActive: boolean
   socialCategory: 'GENERAL' | 'OBC' | 'SC_ST' | null
-  kycDocuments: string[]
+  addressProofType: string | null
+  addressProofNo: string | null
+  identityProofType: string | null
 }
 
 /** Another member already registered with the same Aadhaar / PAN. */

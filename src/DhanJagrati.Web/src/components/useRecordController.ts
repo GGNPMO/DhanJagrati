@@ -17,6 +17,8 @@ interface Options<TRecord, TForm extends FieldValues> {
   toPayload: (values: TForm) => unknown
   /** Business key used for First/Prev/Next/Last (e.g. memberNo). */
   navKey: (record: TRecord) => string
+  /** Runs after a successful save, before the screen moves to the saved record (e.g. upload files). */
+  afterSave?: (id: number, created: boolean) => Promise<void>
 }
 
 /**
@@ -56,9 +58,12 @@ export function useRecordController<TRecord, TForm extends FieldValues>(o: Optio
       const payload = o.toPayload(values)
       if (mode === 'edit' && o.id) {
         await api.put(`/api/${o.resource}/${o.id}`, payload)
+        await o.afterSave?.(o.id, false)
         return o.id
       }
-      return (await api.post<{ id: number }>(`/api/${o.resource}`, payload)).id
+      const id = (await api.post<{ id: number }>(`/api/${o.resource}`, payload)).id
+      await o.afterSave?.(id, true)
+      return id
     },
     onSuccess: async (id) => {
       notifications.show({ color: 'green', message: `${o.title} saved.` })

@@ -4,6 +4,7 @@ import type { MasterRow } from '../api/types'
 export interface Choice {
   value: string
   label: string
+  disabled?: boolean
 }
 
 export interface LookupConfig {

@@ -2,28 +2,75 @@ import { Badge, Button, FileButton, Group, Image, SimpleGrid, Stack, Text } from
 import { notifications } from '@mantine/notifications'
 import { IconUpload } from '@tabler/icons-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
-import { ApiError, errorMessage } from '../api/client'
-import { api } from '../api/client'
+import { useEffect, useMemo, useState } from 'react'
+import { api, errorMessage } from '../api/client'
 import { Section } from '../components/Section'
+import { uploadMemberImage, type ImageKind, type PendingImages } from './memberImages'
 import type { MemberDetail } from './types'
 
-async function upload(memberId: number, kind: 'photo' | 'signature', file: File) {
-  const body = new FormData()
-  body.append('file', file)
-  const response = await fetch(`/api/members/${memberId}/image/${kind}`, {
-    method: 'POST',
-    body,
-    credentials: 'same-origin',
-    headers: { 'X-DJ-Client': 'web' },
-  })
-  if (!response.ok) {
-    const problem = response.headers.get('content-type')?.includes('json') ? await response.json() : { title: response.statusText }
-    throw new ApiError(response.status, problem)
-  }
+const labels: Record<ImageKind, string> = { photo: 'Customer Photo', signature: 'Customer Signature' }
+const heights: Record<ImageKind, number> = { photo: 140, signature: 70 }
+
+/** Local preview of a file that is not uploaded yet. */
+function FilePreview({ file, kind }: { file: File; kind: ImageKind }) {
+  const url = useMemo(() => URL.createObjectURL(file), [file])
+  useEffect(() => () => URL.revokeObjectURL(url), [url])
+  return <Image src={url} h={heights[kind]} w="auto" fit="contain" radius="sm" />
 }
 
-/** Photo / signature upload and "Photo/Sign Verify". */
+function Slot(props: { kind: ImageKind; preview: React.ReactNode; canBrowse: boolean; loading?: boolean; onFile: (file: File) => void }) {
+  const { kind, preview, canBrowse, loading, onFile } = props
+  return (
+    <Stack gap={6} align="center">
+      <Text size="sm" fw={500}>
+        {labels[kind]}
+      </Text>
+      {preview ?? (
+        <Text size="xs" c="dimmed" h={heights[kind]}>
+          Not uploaded
+        </Text>
+      )}
+      {canBrowse && (
+        <FileButton accept="image/jpeg,image/png" onChange={(file) => file && onFile(file)}>
+          {(p) => (
+            <Button {...p} size="xs" variant="light" leftSection={<IconUpload size={14} />} loading={loading}>
+              Browse
+            </Button>
+          )}
+        </FileButton>
+      )}
+    </Stack>
+  )
+}
+
+const hint = (
+  <Text size="xs" c="dimmed" mt="xs">
+    JPEG or PNG, up to 1 MB.
+  </Text>
+)
+
+/** New member: pick photo / signature now, they are uploaded after Save. */
+export function PendingPhotoPanel({ value, onChange, disabled }: { value: PendingImages; onChange: (v: PendingImages) => void; disabled: boolean }) {
+  const slot = (kind: ImageKind) => (
+    <Slot
+      kind={kind}
+      canBrowse={!disabled}
+      preview={value[kind] ? <FilePreview file={value[kind]} kind={kind} /> : null}
+      onFile={(file) => onChange({ ...value, [kind]: file })}
+    />
+  )
+  return (
+    <Section title="Photo / Signature">
+      <SimpleGrid cols={2}>
+        {slot('photo')}
+        {slot('signature')}
+      </SimpleGrid>
+      {hint}
+    </Section>
+  )
+}
+
+/** Saved member: upload replaces the image straight away, plus "Photo/Sign Verify". */
 export function MemberPhotoPanel({ member, canEdit, canVerify }: { member: MemberDetail; canEdit: boolean; canVerify: boolean }) {
   const client = useQueryClient()
   const [version, setVersion] = useState(() => Date.now())
@@ -33,7 +80,7 @@ export function MemberPhotoPanel({ member, canEdit, canVerify }: { member: Membe
   }
 
   const uploadImage = useMutation({
-    mutationFn: ({ kind, file }: { kind: 'photo' | 'signature'; file: File }) => upload(member.id, kind, file),
+    mutationFn: ({ kind, file }: { kind: ImageKind; file: File }) => uploadMemberImage(member.id, kind, file),
     onSuccess: refresh,
     onError: (e) => notifications.show({ color: 'red', title: 'Upload failed', message: errorMessage(e) }),
   })
@@ -44,28 +91,14 @@ export function MemberPhotoPanel({ member, canEdit, canVerify }: { member: Membe
     onError: (e) => notifications.show({ color: 'red', message: errorMessage(e) }),
   })
 
-  const slot = (kind: 'photo' | 'signature', label: string, present: boolean) => (
-    <Stack gap={6} align="center">
-      <Text size="sm" fw={500}>
-        {label}
-      </Text>
-      {present ? (
-        <Image src={`/api/members/${member.id}/image/${kind}?v=${version}`} h={kind === 'photo' ? 140 : 70} w="auto" fit="contain" radius="sm" />
-      ) : (
-        <Text size="xs" c="dimmed" h={kind === 'photo' ? 140 : 70}>
-          Not uploaded
-        </Text>
-      )}
-      {canEdit && (
-        <FileButton accept="image/jpeg,image/png" onChange={(file) => file && uploadImage.mutate({ kind, file })}>
-          {(props) => (
-            <Button {...props} size="xs" variant="light" leftSection={<IconUpload size={14} />} loading={uploadImage.isPending && uploadImage.variables?.kind === kind}>
-              Upload
-            </Button>
-          )}
-        </FileButton>
-      )}
-    </Stack>
+  const slot = (kind: ImageKind, present: boolean) => (
+    <Slot
+      kind={kind}
+      canBrowse={canEdit}
+      loading={uploadImage.isPending && uploadImage.variables?.kind === kind}
+      preview={present ? <Image src={`/api/members/${member.id}/image/${kind}?v=${version}`} h={heights[kind]} w="auto" fit="contain" radius="sm" /> : null}
+      onFile={(file) => uploadImage.mutate({ kind, file })}
+    />
   )
 
   return (
@@ -78,8 +111,8 @@ export function MemberPhotoPanel({ member, canEdit, canVerify }: { member: Membe
       }
     >
       <SimpleGrid cols={2}>
-        {slot('photo', 'Photo', member.hasPhoto)}
-        {slot('signature', 'Signature', member.hasSignature)}
+        {slot('photo', member.hasPhoto)}
+        {slot('signature', member.hasSignature)}
       </SimpleGrid>
       <Text size="xs" c="dimmed" mt="xs">
         JPEG or PNG, up to 1 MB. Uploading a new image clears verification.

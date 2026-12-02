@@ -52,8 +52,11 @@ public sealed class MemberInput
     public bool IsActive { get; set; } = true;
     /// <summary>GENERAL / OBC / SC_ST</summary>
     public string? SocialCategory { get; set; }
-    /// <summary>KYC documents submitted (codes from MemberRepository.KycDocumentCodes); at least two.</summary>
-    public List<string> KycDocuments { get; set; } = [];
+    /// <summary>Address proof document (code from MemberRepository.KycDocumentCodes) and its number.</summary>
+    public string? AddressProofType { get; set; }
+    public string? AddressProofNo { get; set; }
+    /// <summary>Identity proof document; its number is IdProofNo.</summary>
+    public string? IdentityProofType { get; set; }
 }
 
 public sealed class MemberDetail
@@ -111,7 +114,9 @@ public sealed class MemberDetail
     public bool IsPhotoVerified { get; init; }
     public bool IsActive { get; init; }
     public string? SocialCategory { get; init; }
-    public List<string> KycDocuments { get; set; } = [];
+    public string? AddressProofType { get; init; }
+    public string? AddressProofNo { get; init; }
+    public string? IdentityProofType { get; init; }
 }
 
 public sealed class MemberListItem
@@ -173,7 +178,8 @@ public sealed class MemberRepository(IDbConnectionFactory db)
         "IsHandicapped", "IsSpecialCategory", "OccupationId", "PanNo", "BankId", "IfscCode", "BankAccountNo",
         "AddressLine", "PermanentAddress", "VillageId", "CityId", "StateId", "CountryId", "PinCode", "MobileNo",
         "PhoneNo", "Email", "PassportNo", "NomineeName", "NomineeGuardianName", "NomineeDob", "NomineeRelationId",
-        "KycAadhaar", "KycVoterId", "KycDrivingLicense", "KycOtherProof", "IdProofNo", "GroupId", "DesignationId", "IsActive", "SocialCategory"
+        "KycAadhaar", "KycVoterId", "KycDrivingLicense", "KycOtherProof", "IdProofNo", "GroupId", "DesignationId", "IsActive", "SocialCategory",
+        "AddressProofType", "AddressProofNo", "IdentityProofType"
     ];
 
     private const string DetailSelect = """
@@ -186,7 +192,8 @@ public sealed class MemberRepository(IDbConnectionFactory db)
                m.KycAadhaar, m.KycVoterId, m.KycDrivingLicense, m.KycOtherProof, m.IdProofNo, m.GroupId, m.DesignationId,
                CAST(CASE WHEN m.PhotoPath IS NULL THEN 0 ELSE 1 END AS BIT) AS HasPhoto,
                CAST(CASE WHEN m.SignaturePath IS NULL THEN 0 ELSE 1 END AS BIT) AS HasSignature,
-               m.IsPhotoVerified, m.IsActive, m.SocialCategory
+               m.IsPhotoVerified, m.IsActive, m.SocialCategory,
+               m.AddressProofType, m.AddressProofNo, m.IdentityProofType
         FROM loan.Member m
         JOIN sec.Branch b ON b.BranchId = m.BranchId
         LEFT JOIN loan.Member rm ON rm.MemberId = m.RefMemberId
@@ -210,12 +217,8 @@ public sealed class MemberRepository(IDbConnectionFactory db)
     public async Task<MemberDetail?> GetAsync(int branchId, int id, CancellationToken ct)
     {
         await using var c = await db.OpenAsync(ct);
-        var member = await c.QuerySingleOrDefaultAsync<MemberDetail>(new CommandDefinition(
+        return await c.QuerySingleOrDefaultAsync<MemberDetail>(new CommandDefinition(
             DetailSelect + " WHERE m.MemberId = @id AND m.BranchId = @branchId", new { id, branchId }, cancellationToken: ct));
-        if (member is not null)
-            member.KycDocuments = (await c.QueryAsync<string>(new CommandDefinition(
-                "SELECT DocumentCode FROM loan.MemberKycDocument WHERE MemberId = @id", new { id }, cancellationToken: ct))).AsList();
-        return member;
     }
 
     /// <summary>Lookup by member number in any branch (an advisor may be a member of another branch).</summary>
@@ -262,7 +265,6 @@ public sealed class MemberRepository(IDbConnectionFactory db)
             """;
         var id = await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition(sql, p, tx, cancellationToken: ct)),
             DuplicateFallback);
-        await SaveKycDocumentsAsync(c, tx, id, input.KycDocuments, ct);
         await tx.CommitAsync(ct);
         return id;
     }
@@ -282,26 +284,12 @@ public sealed class MemberRepository(IDbConnectionFactory db)
                 ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @ModifiedBy
             WHERE MemberId = @Id AND BranchId = @BranchId
             """;
-        await using var tx = c.BeginTransaction();
-        var updated = await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition(sql, p, tx, cancellationToken: ct)), DuplicateFallback);
-        if (updated == 0) return false;
-        await SaveKycDocumentsAsync(c, tx, id, input.KycDocuments, ct);
-        await tx.CommitAsync(ct);
-        return true;
+        var updated = await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition(sql, p, cancellationToken: ct)), DuplicateFallback);
+        return updated > 0;
     }
 
     /// <summary>Only reached when two users save the same number at the same moment (unique indexes).</summary>
     private const string DuplicateFallback = "This Aadhaar or PAN number is already registered for another member.";
-
-    private static async Task SaveKycDocumentsAsync(Microsoft.Data.SqlClient.SqlConnection c, System.Data.IDbTransaction tx, int memberId,
-        List<string> codes, CancellationToken ct)
-    {
-        await c.ExecuteAsync(new CommandDefinition("DELETE FROM loan.MemberKycDocument WHERE MemberId = @memberId",
-            new { memberId }, tx, cancellationToken: ct));
-        if (codes.Count > 0)
-            await c.ExecuteAsync(new CommandDefinition("INSERT loan.MemberKycDocument (MemberId, DocumentCode) VALUES (@memberId, @code)",
-                codes.Select(code => new { memberId, code }), tx, cancellationToken: ct));
-    }
 
     public async Task<bool> DeleteAsync(int branchId, int id, CancellationToken ct)
     {
@@ -357,7 +345,7 @@ public sealed class MemberRepository(IDbConnectionFactory db)
     private static readonly string[] MaritalStatuses = ["SINGLE", "MARRIED", "WIDOWED", "DIVORCED"];
     private static readonly string[] SocialCategories = ["GENERAL", "OBC", "SC_ST"];
 
-    /// <summary>Documents listed on the application form ("any two of the following").</summary>
+    /// <summary>Documents listed on the application form ("any two of the following"): one as address proof, another as identity proof.</summary>
     public static readonly string[] KycDocumentCodes =
     [
         "PAN", "VOTER_ID", "AADHAAR", "GRAM_PRADHAN", "KISAN_PASSBOOK", "ARMS_LICENCE",
@@ -388,7 +376,9 @@ public sealed class MemberRepository(IDbConnectionFactory db)
         m.RefMemberNo = Text.Clean(m.RefMemberNo, upper: true);
         m.IdProofNo = Text.Clean(m.IdProofNo, upper: true);
         m.SocialCategory = Text.Clean(m.SocialCategory, upper: true);
-        m.KycDocuments = (m.KycDocuments ?? []).Select(d => d.Trim().ToUpperInvariant()).Where(d => d.Length > 0).Distinct().ToList();
+        m.AddressProofType = Text.Clean(m.AddressProofType, upper: true);
+        m.AddressProofNo = Text.Clean(m.AddressProofNo, upper: true);
+        m.IdentityProofType = Text.Clean(m.IdentityProofType, upper: true);
     }
 
     private static async Task ValidateAsync(Microsoft.Data.SqlClient.SqlConnection c, int branchId, MemberInput m, DateOnly today, int? selfId, CancellationToken ct)
@@ -401,10 +391,16 @@ public sealed class MemberRepository(IDbConnectionFactory db)
         v.OneOf(m.MaritalStatus, MaritalStatuses, "maritalStatus");
         v.Required(m.SocialCategory, "socialCategory");
         v.OneOf(m.SocialCategory, SocialCategories, "socialCategory");
-        if (m.KycDocuments.Any(d => !KycDocumentCodes.Contains(d))) v.Add("kycDocuments", "Unknown document type.");
-        else if (m.KycDocuments.Count < 2) v.Add("kycDocuments", "Select at least two documents submitted (as on the application form).");
-        if (m.KycDocuments.Contains("AADHAAR") && m.AadhaarNo is null) v.Add("aadhaarNo", "Enter the Aadhaar number (Aadhaar card is ticked).");
-        if (m.KycDocuments.Contains("PAN") && m.PanNo is null) v.Add("panNo", "Enter the PAN number (PAN card is ticked).");
+        v.Required(m.AddressProofType, "addressProofType");
+        v.OneOf(m.AddressProofType, KycDocumentCodes, "addressProofType");
+        v.Required(m.IdentityProofType, "identityProofType");
+        v.OneOf(m.IdentityProofType, KycDocumentCodes, "identityProofType");
+        if (m.AddressProofType is not null && m.AddressProofType == m.IdentityProofType)
+            v.Add("identityProofType", "Choose a different document from the address proof (two documents are required).");
+        string[] proofs = [m.AddressProofType ?? "", m.IdentityProofType ?? ""];
+        if (proofs.Contains("AADHAAR") && m.AadhaarNo is null) v.Add("aadhaarNo", "Enter the Aadhaar number (Aadhaar card is a proof).");
+        if (proofs.Contains("PAN") && m.PanNo is null) v.Add("panNo", "Enter the PAN number (PAN card is a proof).");
+        v.MaxLength(m.AddressProofNo, 30, "addressProofNo");
         v.Required(m.RegistrationDate, "registrationDate");
         v.Required(m.AddressLine, "addressLine");
         v.MaxLength(m.AddressLine, 300, "addressLine");
@@ -421,6 +417,7 @@ public sealed class MemberRepository(IDbConnectionFactory db)
         v.MaxLength(m.Email, 120, "email");
         v.Pattern(m.AadhaarNo, @"^\d{12}$", "aadhaarNo", "Aadhaar must be 12 digits.");
         v.Pattern(m.MobileNo, @"^[6-9]\d{9}$", "mobileNo", "Enter a 10-digit mobile number.");
+        v.Pattern(m.PhoneNo, @"^[6-9]\d{9}$", "phoneNo", "Enter a 10-digit mobile number.");
         v.Pattern(m.PinCode, @"^\d{6}$", "pinCode", "PIN code must be 6 digits.");
         v.Pattern(m.PanNo, @"^[A-Z]{5}\d{4}[A-Z]$", "panNo", "Invalid PAN format (e.g. ABCDE1234F).");
         v.Pattern(m.IfscCode, @"^[A-Z]{4}0[A-Z0-9]{6}$", "ifscCode", "Invalid IFSC code (e.g. SBIN0001234).");

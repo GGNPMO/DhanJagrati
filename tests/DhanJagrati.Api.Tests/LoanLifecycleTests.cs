@@ -64,31 +64,35 @@ public sealed class LoanLifecycleTests(ITestOutputHelper output)
         {
             memberName = "Test Member", gender = "M", addressLine = "Nagala Aam, Firozabad", dateOfBirth = "1990-05-10",
             mobileNo = "9876543210", aadhaarNo = "210495299885", panNo = "ABCDE1234F", guardianName = "Test Guardian",
-            socialCategory = "GENERAL", kycDocuments = new[] { "AADHAAR", "PAN" }
+            socialCategory = "GENERAL", identityProofType = "AADHAAR", addressProofType = "ELECTRICITY_BILL", addressProofNo = "EB-123", phoneNo = "9123456780"
         }, 201)).Int("id");
         var member = await api.GetJson($"/api/members/{memberId}");
         Assert.Equal("M000000001", member.Str("memberNo"));
         Assert.Equal("TEST MEMBER", member.Str("memberName"));
         Assert.Equal("GENERAL", member.Str("socialCategory"));
-        Assert.Equal(2, member.GetProperty("kycDocuments").GetArrayLength());
+        Assert.Equal("AADHAAR", member.Str("identityProofType"));
+        Assert.Equal("ELECTRICITY_BILL", member.Str("addressProofType"));
         await api.PostJson("/api/members", new
         {
             memberName = "Too Young", gender = "F", addressLine = "X", dateOfBirth = today.AddYears(-10).ToString("yyyy-MM-dd"),
-            socialCategory = "OBC", kycDocuments = new[] { "VOTER_ID", "RATION_CARD" }
+            socialCategory = "OBC", identityProofType = "VOTER_ID", addressProofType = "RATION_CARD"
         }, 400);
         // Category and at least two KYC documents are mandatory
-        await api.PostJson("/api/members", new { memberName = "No Kyc", gender = "F", addressLine = "X", kycDocuments = new[] { "VOTER_ID" } }, 400);
+        await api.PostJson("/api/members", new { memberName = "No Kyc", gender = "F", addressLine = "X", socialCategory = "OBC", identityProofType = "VOTER_ID" }, 400);
+        // Address and identity proof must be two different documents; Mobile No. 2 must be a mobile number
+        await api.PostJson("/api/members", new { memberName = "Same Doc", gender = "F", addressLine = "X", socialCategory = "OBC", identityProofType = "VOTER_ID", addressProofType = "VOTER_ID" }, 400);
+        await api.PostJson("/api/members", new { memberName = "Landline", gender = "F", addressLine = "X", socialCategory = "OBC", identityProofType = "VOTER_ID", addressProofType = "RATION_CARD", phoneNo = "0562-123456" }, 400);
         // Aadhaar / PAN can't be reused; the error names the member that already has it
         var dupAadhaar = await api.PostJson("/api/members", new
         {
             memberName = "Dup Aadhaar", gender = "M", addressLine = "X", aadhaarNo = "210495299885",
-            socialCategory = "SC_ST", kycDocuments = new[] { "AADHAAR", "VOTER_ID" }
+            socialCategory = "SC_ST", identityProofType = "AADHAAR", addressProofType = "VOTER_ID"
         }, 400);
         Assert.Contains("M000000001", dupAadhaar.GetRawText());
         var dupPan = await api.PostJson("/api/members", new
         {
             memberName = "Dup Pan", gender = "M", addressLine = "X", panNo = "abcde1234f",
-            socialCategory = "SC_ST", kycDocuments = new[] { "PAN", "VOTER_ID" }
+            socialCategory = "SC_ST", identityProofType = "PAN", addressProofType = "VOTER_ID"
         }, 400);
         Assert.Contains("M000000001", dupPan.GetRawText());
         var dups = await api.GetJson("/api/members/duplicates?aadhaarNo=210495299885&panNo=ABCDE1234F");

@@ -13,7 +13,8 @@ import { RecordToolbar } from '../components/RecordToolbar'
 import { SearchModal } from '../components/SearchModal'
 import { Section } from '../components/Section'
 import { useRecordController } from '../components/useRecordController'
-import { MemberPhotoPanel } from './MemberPhotoPanel'
+import { noPendingImages, uploadMemberImage, type PendingImages } from './memberImages'
+import { MemberPhotoPanel, PendingPhotoPanel } from './MemberPhotoPanel'
 import { kycDocumentChoices, type DuplicateMember, type MemberDetail, type MemberListItem } from './types'
 
 const maritalChoices = ['SINGLE', 'MARRIED', 'WIDOWED', 'DIVORCED'].map((v) => ({ value: v, label: v }))
@@ -70,13 +71,15 @@ type MemberForm = {
   designationId: string | null
   isActive: boolean
   socialCategory: string | null
-  kycDocuments: string[]
+  addressProofType: string | null
+  addressProofNo: string
+  identityProofType: string | null
 }
 
 const textKeys = [
   'fileNo', 'aadhaarNo', 'memberName', 'guardianName', 'motherName', 'panNo', 'ifscCode', 'bankAccountNo', 'addressLine',
   'permanentAddress', 'pinCode', 'mobileNo', 'phoneNo', 'email', 'passportNo', 'nomineeName', 'nomineeGuardianName',
-  'refMemberNo', 'idProofNo',
+  'refMemberNo', 'idProofNo', 'addressProofNo',
 ] as const
 const selectKeys = [
   'salutationId', 'guardianRelationId', 'religionId', 'occupationId', 'bankId', 'villageId', 'cityId', 'stateId',
@@ -91,7 +94,7 @@ function emptyMember(): MemberForm {
   for (const k of textKeys) form[k] = ''
   for (const k of selectKeys) form[k] = null
   for (const k of boolKeys) form[k] = k === 'isActive'
-  return { ...(form as MemberForm), registrationDate: null, gender: null, dateOfBirth: null, monthlyIncome: '', maritalStatus: null, nomineeDob: null, socialCategory: null, kycDocuments: [] }
+  return { ...(form as MemberForm), registrationDate: null, gender: null, dateOfBirth: null, monthlyIncome: '', maritalStatus: null, nomineeDob: null, socialCategory: null, addressProofType: null, identityProofType: null }
 }
 
 function toForm(m: MemberDetail): MemberForm {
@@ -108,7 +111,8 @@ function toForm(m: MemberDetail): MemberForm {
     maritalStatus: m.maritalStatus,
     nomineeDob: m.nomineeDob,
     socialCategory: m.socialCategory,
-    kycDocuments: m.kycDocuments ?? [],
+    addressProofType: m.addressProofType,
+    identityProofType: m.identityProofType,
   }
 }
 
@@ -126,7 +130,8 @@ function toPayload(f: MemberForm) {
     maritalStatus: f.maritalStatus,
     nomineeDob: f.nomineeDob,
     socialCategory: f.socialCategory,
-    kycDocuments: f.kycDocuments,
+    addressProofType: f.addressProofType,
+    identityProofType: f.identityProofType,
   }
 }
 
@@ -140,6 +145,7 @@ export function MemberPage() {
   const canManage = me?.role === 'ADMIN' || me?.role === 'MANAGER'
 
   const form = useForm<MemberForm>({ defaultValues: emptyMember() })
+  const [pendingImages, setPendingImages] = useState<PendingImages>(noPendingImages)
   const ctl = useRecordController<MemberDetail, MemberForm>({
     resource: 'members',
     title: 'Member',
@@ -149,13 +155,30 @@ export function MemberPage() {
     toForm,
     toPayload,
     navKey: (m) => m.memberNo,
+    afterSave: async (memberId, created) => {
+      if (!created) return
+      const images = pendingImages
+      setPendingImages(noPendingImages)
+      for (const kind of ['photo', 'signature'] as const) {
+        const file = images[kind]
+        if (!file) continue
+        try {
+          await uploadMemberImage(memberId, kind, file)
+        } catch (e) {
+          notifications.show({ color: 'red', title: `Member saved, but the ${kind} was not uploaded`, message: errorMessage(e) })
+        }
+      }
+    },
   })
+
+  // Images picked for a new member are dropped on Undo / leaving "new" mode.
+  if (ctl.mode !== 'new' && (pendingImages.photo || pendingImages.signature)) setPendingImages(noPendingImages)
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const c = form.control
   const ro = !ctl.editing || !canEdit
-  const [stateId, dob, regDate, nomineeDob] = useWatch({ control: c, name: ['stateId', 'dateOfBirth', 'registrationDate', 'nomineeDob'] })
+  const [stateId, dob, regDate, addressProof] = useWatch({ control: c, name: ['stateId', 'dateOfBirth', 'registrationDate', 'addressProofType'] })
   const today = me?.today
 
   /** Warn as soon as the user leaves the field if another member already has this Aadhaar / PAN (the server re-checks on save). */
@@ -326,44 +349,40 @@ export function MemberPage() {
                   <TextField control={c} name="pinCode" label="Pin Code" disabled={ro} maxLength={6} />
                 </Grid.Col>
                 <Grid.Col span={{ base: 6, sm: 3 }}>
-                  <TextField control={c} name="mobileNo" label="Mobile No" disabled={ro} maxLength={10} />
+                  <TextField control={c} name="mobileNo" label="Mobile No. 1" disabled={ro} maxLength={10} />
                 </Grid.Col>
                 <Grid.Col span={{ base: 6, sm: 3 }}>
-                  <TextField control={c} name="phoneNo" label="Phone No" disabled={ro} maxLength={20} />
+                  <TextField control={c} name="phoneNo" label="Mobile No. 2" disabled={ro} maxLength={10} />
                 </Grid.Col>
-                <Grid.Col span={{ base: 12, sm: 8 }}>
+                <Grid.Col span={12}>
                   <TextField control={c} name="email" label="Email Id" disabled={ro} maxLength={120} />
-                </Grid.Col>
-                <Grid.Col span={{ base: 12, sm: 4 }}>
-                  <TextField control={c} name="passportNo" label="Passport No" disabled={ro} maxLength={20} />
                 </Grid.Col>
               </Grid>
             </Section>
 
-            <Section title="Documents submitted (any two required)">
-              <Controller
-                control={c}
-                name="kycDocuments"
-                rules={{ validate: (v) => (v?.length ?? 0) >= 2 || 'Select at least two documents submitted.' }}
-                render={({ field, fieldState }) => (
-                  <Checkbox.Group value={field.value ?? []} onChange={field.onChange} error={fieldState.error?.message}>
-                    <SimpleGrid cols={{ base: 1, xs: 2, md: 3 }} spacing="xs" verticalSpacing="xs" mb={4}>
-                      {kycDocumentChoices.map((d, i) => (
-                        <Checkbox key={d.value} value={d.value} label={`${i + 1}. ${d.label}`} disabled={ro} />
-                      ))}
-                    </SimpleGrid>
-                  </Checkbox.Group>
-                )}
-              />
-              <Grid gap="sm" mt="sm">
-                <Grid.Col span={{ base: 12, sm: 4 }}>
-                  <TextField control={c} name="idProofNo" label="Other ID Proof No" disabled={ro} maxLength={30} />
+            <Section title="Know Your Customer">
+              <Text size="xs" c="dimmed" mb="xs">
+                Any two different documents from the application form: one as address proof, one as identity proof.
+              </Text>
+              <Grid gap="sm">
+                <Grid.Col span={{ base: 12, sm: 6 }}>
+                  <SelectField control={c} name="addressProofType" label="Address Proof" required data={kycDocumentChoices} disabled={ro} />
                 </Grid.Col>
-                <Grid.Col span={{ base: 12, sm: 4 }}>
-                  <LookupField control={c} name="groupId" label="Group Name" entity="groups" labelKey="groupName" disabled={ro} />
+                <Grid.Col span={{ base: 12, sm: 6 }}>
+                  <SelectField
+                    control={c}
+                    name="identityProofType"
+                    label="Identity Proof"
+                    required
+                    data={kycDocumentChoices.map((d) => ({ ...d, disabled: d.value === addressProof }))}
+                    disabled={ro}
+                  />
                 </Grid.Col>
-                <Grid.Col span={{ base: 12, sm: 4 }}>
-                  <LookupField control={c} name="designationId" label="Designation" entity="designations" labelKey="designationName" disabled={ro} />
+                <Grid.Col span={{ base: 12, sm: 6 }}>
+                  <TextField control={c} name="addressProofNo" label="Address Proof No" disabled={ro} maxLength={30} />
+                </Grid.Col>
+                <Grid.Col span={{ base: 12, sm: 6 }}>
+                  <TextField control={c} name="idProofNo" label="Identity Proof No" disabled={ro} maxLength={30} />
                 </Grid.Col>
               </Grid>
             </Section>
@@ -372,45 +391,14 @@ export function MemberPage() {
 
         <Grid.Col span={{ base: 12, lg: 4 }}>
           <Stack gap="md">
-            <Section
-              title="Nominee Details"
-              right={
-                !ro && (
-                  <Button
-                    size="compact-xs"
-                    variant="white"
-                    onClick={() => form.setValue('nomineeName', form.getValues('guardianName'), { shouldDirty: true })}
-                  >
-                    Same as guardian
-                  </Button>
-                )
-              }
-            >
-              <Grid gap="sm">
-                <Grid.Col span={12}>
-                  <TextField control={c} name="nomineeName" label="Name" disabled={ro} maxLength={100} />
-                </Grid.Col>
-                <Grid.Col span={12}>
-                  <TextField control={c} name="nomineeGuardianName" label="Guardian Name" disabled={ro} maxLength={100} />
-                </Grid.Col>
-                <Grid.Col span={8}>
-                  <DateField control={c} name="nomineeDob" label="DOB" disabled={ro} maxDate={today} />
-                </Grid.Col>
-                <Grid.Col span={4}>
-                  <TextInput label="Age" value={ageOn(nomineeDob, today)} readOnly />
-                </Grid.Col>
-                <Grid.Col span={6}>
-                  <LookupField control={c} name="nomineeRelationId" label="Relation" entity="relations" labelKey="relationName" disabled={ro} />
-                </Grid.Col>
-                <Grid.Col span={6}>
-                  <TextField control={c} name="refMemberNo" label="Ref Member No" disabled={ro} maxLength={20} />
-                </Grid.Col>
-                <Grid.Col span={12}>
-                  <CheckField control={c} name="isActive" label="Active member" disabled={ro} />
-                </Grid.Col>
-              </Grid>
+            {ctl.record && ctl.mode !== 'new' ? (
+              <MemberPhotoPanel member={ctl.record} canEdit={canEdit} canVerify={canManage && ctl.mode === 'view'} />
+            ) : (
+              <PendingPhotoPanel value={pendingImages} onChange={setPendingImages} disabled={ro} />
+            )}
+            <Section title="Status">
+              <CheckField control={c} name="isActive" label="Active member" disabled={ro} />
             </Section>
-            {ctl.record && ctl.mode === 'view' && <MemberPhotoPanel member={ctl.record} canEdit={canEdit} canVerify={canManage} />}
           </Stack>
         </Grid.Col>
       </Grid>
