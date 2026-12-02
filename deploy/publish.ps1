@@ -10,6 +10,17 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Native tools (npm, dotnet) may write warnings to stderr; judge them by exit code, not by stderr output
+# (Windows PowerShell 5.1 would otherwise stop on the first warning line).
+function Invoke-Native([string]$What, [scriptblock]$Command) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $Command 2>&1 | ForEach-Object { Write-Host "$_" } }
+    finally { $ErrorActionPreference = $previous }
+    if ($LASTEXITCODE) { throw "$What failed (exit code $LASTEXITCODE)." }
+}
+
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $Output = [IO.Path]::GetFullPath($Output)
 
@@ -18,12 +29,10 @@ if (Test-Path $Output) { Remove-Item $Output -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 
 Write-Host '==> Unit tests'
-dotnet test (Join-Path $root 'tests\DhanJagrati.Core.Tests') --configuration Release
-if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed.' }
+Invoke-Native 'Unit tests' { dotnet test (Join-Path $root 'tests\DhanJagrati.Core.Tests') --configuration Release }
 
 Write-Host '==> Publishing API'
-dotnet publish (Join-Path $root 'src\DhanJagrati.Api\DhanJagrati.Api.csproj') --configuration Release --output (Join-Path $Output 'api')
-if ($LASTEXITCODE -ne 0) { throw 'API publish failed.' }
+Invoke-Native 'API publish' { dotnet publish (Join-Path $root 'src\DhanJagrati.Api\DhanJagrati.Api.csproj') --configuration Release --output (Join-Path $Output 'api') }
 # Never ship a developer connection string: production reads ConnectionStrings__DhanJagrati from the environment.
 $settings = Join-Path $Output 'api\appsettings.json'
 $json = Get-Content $settings -Raw | ConvertFrom-Json
@@ -34,10 +43,8 @@ Remove-Item (Join-Path $Output 'api\appsettings.Development.json') -ErrorAction 
 Write-Host '==> Building web UI'
 Push-Location (Join-Path $root 'src\DhanJagrati.Web')
 try {
-    npm ci
-    if ($LASTEXITCODE -ne 0) { throw 'npm ci failed.' }
-    npm run build
-    if ($LASTEXITCODE -ne 0) { throw 'Web build failed.' }
+    Invoke-Native 'npm ci' { npm ci }
+    Invoke-Native 'Web build' { npm run build }
 } finally { Pop-Location }
 Copy-Item (Join-Path $root 'src\DhanJagrati.Web\dist') (Join-Path $Output 'web') -Recurse
 

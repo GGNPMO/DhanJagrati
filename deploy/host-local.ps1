@@ -24,6 +24,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Windows PowerShell 5.1 turns anything a native program writes to stderr (warnings included) into a
+# terminating error when ErrorActionPreference is 'Stop'. Run native tools with 'Continue' and judge
+# them by their exit code instead.
+function Invoke-Native([string]$What, [scriptblock]$Command) {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $Command 2>&1 | ForEach-Object { Write-Host "$_" } }
+    finally { $ErrorActionPreference = $previous }
+    if ($LASTEXITCODE) { throw "$What failed (exit code $LASTEXITCODE)." }
+}
+
 $root = Resolve-Path (Join-Path $PSScriptRoot '..')
 $web = Join-Path $root 'src\DhanJagrati.Web'
 $apiProject = Join-Path $root 'src\DhanJagrati.Api'
@@ -42,8 +54,8 @@ if (-not $SkipBuild) {
     Write-Host '==> Building the web UI' -ForegroundColor Cyan
     Push-Location $web
     try {
-        if (-not (Test-Path 'node_modules')) { npm ci; if ($LASTEXITCODE) { throw 'npm ci failed' } }
-        npm run build; if ($LASTEXITCODE) { throw 'Web build failed' }
+        if (-not (Test-Path 'node_modules')) { Invoke-Native 'npm ci' { npm ci } }
+        Invoke-Native 'Web build' { npm run build }
     } finally { Pop-Location }
 
     Write-Host '==> Copying the UI into the API (wwwroot)' -ForegroundColor Cyan
@@ -51,8 +63,7 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ge 8) { throw 'Copying dist to wwwroot failed' }
 
     Write-Host '==> Publishing the API (Release)' -ForegroundColor Cyan
-    dotnet publish (Join-Path $apiProject 'DhanJagrati.Api.csproj') --configuration Release --output $out
-    if ($LASTEXITCODE) { throw 'API publish failed' }
+    Invoke-Native 'API publish' { dotnet publish (Join-Path $apiProject 'DhanJagrati.Api.csproj') --configuration Release --output $out }
 }
 
 Write-Host "==> Starting the application on http://localhost:$Port (Production)" -ForegroundColor Cyan
@@ -73,9 +84,18 @@ if (-not $healthy) { throw 'The application did not become healthy (database not
 Write-Host "    Application is up: http://localhost:$Port" -ForegroundColor Green
 
 Write-Host '==> Opening the Cloudflare tunnel (Ctrl+C here to stop publishing)' -ForegroundColor Cyan
-if ($TunnelName) {
-    & $cloudflared tunnel run $TunnelName
-} else {
-    Write-Host '    Look for the https://....trycloudflare.com address below and open it in any browser.' -ForegroundColor Yellow
-    & $cloudflared tunnel --url "http://localhost:$Port"
+# cloudflared writes all of its log lines (even INFO) to stderr: show them as plain text instead of
+# letting PowerShell treat them as errors, and highlight the public address when it appears.
+$ErrorActionPreference = 'Continue'
+$tunnelArgs = if ($TunnelName) { @('tunnel', 'run', $TunnelName) } else { @('tunnel', '--url', "http://localhost:$Port") }
+& $cloudflared @tunnelArgs 2>&1 | ForEach-Object {
+    $line = "$_"
+    if ($line -match '(https://[a-z0-9-]+\.trycloudflare\.com)') {
+        Write-Host ''
+        Write-Host "    PUBLIC ADDRESS:  $($Matches[1])" -ForegroundColor Green
+        Write-Host '    Open it in any browser. Keep this window open; Ctrl+C stops publishing.' -ForegroundColor Green
+        Write-Host ''
+    } else {
+        Write-Host $line -ForegroundColor DarkGray
+    }
 }
