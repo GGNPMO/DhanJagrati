@@ -7,8 +7,6 @@ namespace DhanJagrati.Application.Accounts;
 /// <summary>ACCOUNT > Add Groups and Ledgers (chart of accounts) with per-branch opening balances.</summary>
 public sealed class LedgerService(ILedgerRepository ledgers, IUnitOfWork uow, IUserContext user)
 {
-    private const string DuplicateName = "A ledger or group with this name already exists.";
-
     public Task<IReadOnlyList<AccountNatureRow>> NaturesAsync(CancellationToken ct) => ledgers.NaturesAsync(ct);
 
     public Task<IReadOnlyList<LedgerRow>> ListAsync(CancellationToken ct) => ledgers.ListAsync(user.BranchId, ct);

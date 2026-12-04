@@ -1,5 +1,3 @@
-using DhanJagrati.Application.Abstractions;
-
 namespace DhanJagrati.Api.Hosting;
 
 /// <summary><see cref="IUserContext"/> from the validated session of the current request.</summary>

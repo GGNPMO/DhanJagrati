@@ -2,7 +2,6 @@ using System.Text.Json;
 using DhanJagrati.Api.Endpoints;
 using DhanJagrati.Api.Hosting;
 using DhanJagrati.Application;
-using DhanJagrati.Application.Abstractions;
 using DhanJagrati.Infrastructure;
 using DhanJagrati.Application.Admin;
 

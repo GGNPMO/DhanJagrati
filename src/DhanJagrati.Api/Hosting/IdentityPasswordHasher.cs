@@ -1,4 +1,3 @@
-using DhanJagrati.Application.Abstractions;
 using Microsoft.AspNetCore.Identity;
 
 namespace DhanJagrati.Api.Hosting;

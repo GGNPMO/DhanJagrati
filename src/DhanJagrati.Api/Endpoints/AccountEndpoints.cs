@@ -3,7 +3,7 @@ using DhanJagrati.Application.Accounts;
 
 namespace DhanJagrati.Api.Endpoints;
 
-/// <summary>ACCOUNT menu: groups & ledgers, journal vouchers, cash book, trial balance, P&L, balance sheet.</summary>
+/// <summary>ACCOUNT menu: groups &amp; ledgers, journal vouchers, cash book, trial balance, P&amp;L, balance sheet.</summary>
 public static class AccountEndpoints
 {
     private static readonly string[] AccountRoles = ["ADMIN", "MANAGER", "ACCOUNTANT"];

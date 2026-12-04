@@ -1,5 +1,4 @@
 using DhanJagrati.Api.Hosting;
-using DhanJagrati.Application.Common;
 using DhanJagrati.Application.Members;
 
 namespace DhanJagrati.Api.Endpoints;
