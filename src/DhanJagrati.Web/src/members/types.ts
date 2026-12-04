@@ -110,4 +110,6 @@ export interface MemberSummary {
   mobileNo: string | null
   email: string | null
   isActive: boolean
+  hasPhoto: boolean
+  hasSignature: boolean
 }

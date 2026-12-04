@@ -64,7 +64,9 @@ public sealed class MemberRepository(DbSession db) : IMemberRepository
         var tx = db.Transaction;
         return await c.QuerySingleOrDefaultAsync<MemberSummary>(new CommandDefinition("""
             SELECT MemberId AS Id, MemberNo, BranchId, MemberName, GuardianName, Gender, DateOfBirth, AddressLine,
-                   CityId, StateId, CountryId, PinCode, MobileNo, Email, IsActive
+                   CityId, StateId, CountryId, PinCode, MobileNo, Email, IsActive,
+                   CAST(CASE WHEN PhotoPath IS NULL THEN 0 ELSE 1 END AS BIT) AS HasPhoto,
+                   CAST(CASE WHEN SignaturePath IS NULL THEN 0 ELSE 1 END AS BIT) AS HasSignature
             FROM loan.Member WHERE MemberNo = @memberNo
             """, new { memberNo }, transaction: tx, cancellationToken: ct));
     }

@@ -34,6 +34,7 @@ import { api, ApiError, errorMessage } from '../api/client'
 import { useMe } from '../auth/session'
 import { DateField, LookupField, NumberField, SelectField, TextField } from '../components/fields'
 import { formatAmount, formatDate } from '../components/format'
+import { ImageSlot } from '../components/ImageSlot'
 import { fromNum, fromSel, fromStr, toNum, toSel, toStr } from '../components/formValues'
 import { PageHeader } from '../components/PageHeader'
 import { RecordToolbar } from '../components/RecordToolbar'
@@ -43,13 +44,24 @@ import { useRecordController } from '../components/useRecordController'
 import { useCodePicker } from '../components/useCodePicker'
 import type { EmployeeListItem, EmployeeSummary } from '../employees/types'
 import type { MemberListItem, MemberSummary } from '../members/types'
+import { GuarantorImageField } from './GuarantorImageField'
 import { ScheduleTable } from './ScheduleTable'
 import { emiModeLabel, statusColor } from './status'
 import type { LoanDetail, LoanListItem, LoanTerms, ScheduleRow } from './types'
 
 const disbursementModes = ['CASH', 'CHEQUE', 'NEFT', 'RTGS', 'IMPS'].map((v) => ({ value: v, label: v }))
 
-type GuarantorForm = { memberNo: string; guarantorName: string; guardianName: string; addressLine: string; mobileNo: string; relationId: string | null; idProofNo: string }
+type GuarantorForm = {
+  memberNo: string
+  guarantorName: string
+  guardianName: string
+  addressLine: string
+  mobileNo: string
+  relationId: string | null
+  idProofNo: string
+  photoPath: string
+  signaturePath: string
+}
 type CollateralForm = { depositAccountNo: string; depositAmount: number | ''; maturityDate: string | null; lienAmount: number | '' }
 
 type LoanForm = {
@@ -76,7 +88,17 @@ type LoanForm = {
   collaterals: CollateralForm[]
 }
 
-const emptyGuarantor = (): GuarantorForm => ({ memberNo: '', guarantorName: '', guardianName: '', addressLine: '', mobileNo: '', relationId: null, idProofNo: '' })
+const emptyGuarantor = (): GuarantorForm => ({
+  memberNo: '',
+  guarantorName: '',
+  guardianName: '',
+  addressLine: '',
+  mobileNo: '',
+  relationId: null,
+  idProofNo: '',
+  photoPath: '',
+  signaturePath: '',
+})
 const emptyCollateral = (): CollateralForm => ({ depositAccountNo: '', depositAmount: '', maturityDate: null, lienAmount: '' })
 
 function emptyLoan(): LoanForm {
@@ -134,6 +156,8 @@ function toForm(l: LoanDetail): LoanForm {
       mobileNo: toStr(g.mobileNo),
       relationId: toSel(g.relationId),
       idProofNo: toStr(g.idProofNo),
+      photoPath: toStr(g.photoPath),
+      signaturePath: toStr(g.signaturePath),
     })),
     collaterals: l.collaterals.map((c) => ({
       depositAccountNo: c.depositAccountNo,
@@ -173,6 +197,8 @@ function toPayload(f: LoanForm) {
       mobileNo: fromStr(g.mobileNo),
       relationId: fromSel(g.relationId),
       idProofNo: fromStr(g.idProofNo),
+      photoPath: fromStr(g.photoPath),
+      signaturePath: fromStr(g.signaturePath),
     })),
     collaterals: f.collaterals.map((c) => ({
       depositAccountNo: fromStr(c.depositAccountNo),
@@ -235,9 +261,27 @@ export function LoanApplicationPage() {
   // Member / employee details shown beside the codes
   const memberMatches = member && member.memberNo === memberNo?.trim().toUpperCase()
   const memberView = memberMatches
-    ? { name: member.memberName, guardian: member.guardianName, address: member.addressLine, mobile: member.mobileNo, gender: member.gender }
+    ? {
+        id: member.id,
+        name: member.memberName,
+        guardian: member.guardianName,
+        address: member.addressLine,
+        mobile: member.mobileNo,
+        gender: member.gender,
+        hasPhoto: member.hasPhoto,
+        hasSignature: member.hasSignature,
+      }
     : record && record.memberNo === memberNo
-      ? { name: record.memberName, guardian: record.guardianName, address: record.memberAddress, mobile: record.memberMobile, gender: record.gender, fileNo: record.fileNo }
+      ? {
+          id: record.memberId,
+          name: record.memberName,
+          guardian: record.guardianName,
+          address: record.memberAddress,
+          mobile: record.memberMobile,
+          gender: record.gender,
+          hasPhoto: record.memberHasPhoto,
+          hasSignature: record.memberHasSignature,
+        }
       : null
   const employeeName =
     employee && employee.employeeCode === employeeCode?.trim().toUpperCase()
@@ -398,29 +442,39 @@ export function LoanApplicationPage() {
             </Section>
 
             <Section title="Member" icon={<IconUser size={18} />}>
-              <Grid gap="sm" align="flex-end">
-                <Grid.Col span={{ base: 8, sm: 4 }}>
-                  <TextField control={c} name="memberNo" label="Member No." required disabled={ro} maxLength={20} />
+              <Grid gap="md">
+                <Grid.Col span={{ base: 12, md: 9 }}>
+                  <Grid gap="sm" align="flex-end">
+                    <Grid.Col span={{ base: 8, sm: 4 }}>
+                      <TextField control={c} name="memberNo" label="Member No." required disabled={ro} maxLength={20} />
+                    </Grid.Col>
+                    <Grid.Col span={{ base: 4, sm: 2 }}>
+                      <Button fullWidth variant="light" leftSection={<IconSearch size={16} />} disabled={ro} onClick={() => memberPicker.find(form.getValues('memberNo'))}>
+                        Find
+                      </Button>
+                    </Grid.Col>
+                    <Grid.Col span={{ base: 12, sm: 6 }}>
+                      <TextInput label="Member Name" value={memberView?.name ?? ''} readOnly />
+                    </Grid.Col>
+                    <Grid.Col span={{ base: 12, sm: 6 }}>
+                      <TextInput label="Guardian Name" value={memberView?.guardian ?? ''} readOnly />
+                    </Grid.Col>
+                    <Grid.Col span={{ base: 6, sm: 3 }}>
+                      <TextInput label="Mobile No" value={memberView?.mobile ?? ''} readOnly />
+                    </Grid.Col>
+                    <Grid.Col span={{ base: 6, sm: 3 }}>
+                      <TextInput label="Gender" value={memberView?.gender === 'F' ? 'Female' : memberView?.gender === 'M' ? 'Male' : (memberView?.gender ?? '')} readOnly />
+                    </Grid.Col>
+                    <Grid.Col span={12}>
+                      <TextInput label="Address" value={memberView?.address ?? ''} readOnly />
+                    </Grid.Col>
+                  </Grid>
                 </Grid.Col>
-                <Grid.Col span={{ base: 4, sm: 2 }}>
-                  <Button fullWidth variant="light" leftSection={<IconSearch size={16} />} disabled={ro} onClick={() => memberPicker.find(form.getValues('memberNo'))}>
-                    Find
-                  </Button>
-                </Grid.Col>
-                <Grid.Col span={{ base: 12, sm: 6 }}>
-                  <TextInput label="Member Name" value={memberView?.name ?? ''} readOnly />
-                </Grid.Col>
-                <Grid.Col span={{ base: 12, sm: 6 }}>
-                  <TextInput label="Guardian Name" value={memberView?.guardian ?? ''} readOnly />
-                </Grid.Col>
-                <Grid.Col span={{ base: 6, sm: 3 }}>
-                  <TextInput label="Mobile No" value={memberView?.mobile ?? ''} readOnly />
-                </Grid.Col>
-                <Grid.Col span={{ base: 6, sm: 3 }}>
-                  <TextInput label="Gender" value={memberView?.gender === 'F' ? 'Female' : memberView?.gender === 'M' ? 'Male' : (memberView?.gender ?? '')} readOnly />
-                </Grid.Col>
-                <Grid.Col span={12}>
-                  <TextInput label="Address" value={memberView?.address ?? ''} readOnly />
+                <Grid.Col span={{ base: 12, md: 3 }}>
+                  <SimpleGrid cols={{ base: 2, md: 1 }} spacing="sm">
+                    <ImageSlot label="Member Photo" height={110} src={memberView?.hasPhoto ? `/api/members/${memberView.id}/image/photo` : null} />
+                    <ImageSlot label="Member Signature" height={50} src={memberView?.hasSignature ? `/api/members/${memberView.id}/image/signature` : null} />
+                  </SimpleGrid>
                 </Grid.Col>
               </Grid>
             </Section>
@@ -549,6 +603,12 @@ export function LoanApplicationPage() {
                           </Grid.Col>
                           <Grid.Col span={{ base: 12, sm: 3 }}>
                             <TextField control={c} name={`guarantors.${index}.idProofNo`} label="ID Proof No" disabled={ro} maxLength={30} />
+                          </Grid.Col>
+                          <Grid.Col span={12}>
+                            <SimpleGrid cols={2} spacing="sm" mt={4}>
+                              <GuarantorImageField control={c} index={index} kind="photo" loanId={record?.id ?? null} disabled={ro} />
+                              <GuarantorImageField control={c} index={index} kind="signature" loanId={record?.id ?? null} disabled={ro} />
+                            </SimpleGrid>
                           </Grid.Col>
                         </Grid>
                       </Paper>

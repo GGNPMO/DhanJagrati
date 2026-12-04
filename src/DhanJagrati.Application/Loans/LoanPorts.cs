@@ -16,6 +16,10 @@ public interface ILoanRepository
     Task<bool> UpdatePendingAsync(int branchId, int userId, int id, LoanRecord record, CancellationToken ct);
     Task ReplaceChildrenAsync(int loanId, IReadOnlyList<GuarantorInput> guarantors, IReadOnlyList<CollateralInput> collaterals, CancellationToken ct);
     Task AddStatusHistoryAsync(int loanId, string action, string? fromStatus, string toStatus, DateOnly date, string? remarks, int userId, CancellationToken ct);
+    /// <summary>Image paths of the loan's guarantors (to delete files that are no longer used).</summary>
+    Task<IReadOnlyList<string>> GuarantorImagePathsAsync(int loanId, CancellationToken ct);
+    /// <summary>The image belongs to a guarantor of this loan, and the loan is in the branch.</summary>
+    Task<bool> IsGuarantorImageAsync(int branchId, int loanId, string path, CancellationToken ct);
     /// <summary>Removes the application with its guarantors, collaterals and history.</summary>
     Task DeleteAsync(int id, CancellationToken ct);
 }

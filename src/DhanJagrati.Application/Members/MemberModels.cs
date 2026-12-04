@@ -150,6 +150,8 @@ public sealed class MemberSummary
     public string? MobileNo { get; init; }
     public string? Email { get; init; }
     public bool IsActive { get; init; }
+    public bool HasPhoto { get; init; }
+    public bool HasSignature { get; init; }
 }
 
 /// <summary>Another member already holding the same Aadhaar or PAN number.</summary>

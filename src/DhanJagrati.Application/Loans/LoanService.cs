@@ -1,9 +1,11 @@
+using DhanJagrati.Application.Members;
 using DhanJagrati.Domain.Members;
 
 namespace DhanJagrati.Application.Loans;
 
 /// <summary>LOAN MASTER > Loan Application. EMI terms are always recomputed from the plan on save.</summary>
-public sealed class LoanService(ILoanRepository loans, LoanTermsCalculator terms, IUnitOfWork uow, INumberSeries numbers, IUserContext user, IClock clock)
+public sealed class LoanService(
+    ILoanRepository loans, LoanTermsCalculator terms, IFileStore files, IUnitOfWork uow, INumberSeries numbers, IUserContext user, IClock clock)
 {
     private static readonly string[] DisbursementModes = ["CASH", "CHEQUE", "NEFT", "RTGS", "IMPS"];
 
@@ -51,11 +53,13 @@ public sealed class LoanService(ILoanRepository loans, LoanTermsCalculator terms
         var refs = await ValidateAsync(input, ct);
         var record = await BuildRecordAsync(input, refs, ct);
 
+        var previousImages = await loans.GuarantorImagePathsAsync(id, ct);
         await using var tx = await uow.BeginAsync(ct);
         if (!await loans.UpdatePendingAsync(user.BranchId, user.UserId, id, record, ct))
             throw new DomainException("The application was approved or changed by someone else. Reload it.", 409);
         await loans.ReplaceChildrenAsync(id, input.Guarantors, input.Collaterals, ct);
         await tx.CommitAsync(ct);
+        DeleteFiles(previousImages.Except(input.Guarantors.SelectMany(g => new[] { g.PhotoPath, g.SignaturePath }).OfType<string>()));
         return true;
     }
 
@@ -66,9 +70,26 @@ public sealed class LoanService(ILoanRepository loans, LoanTermsCalculator terms
         if (status is null) return false;
         if (status is not ("PENDING" or "REJECTED"))
             throw new DomainException("Approved loans cannot be deleted. Dis-approve it first if no EMI has been received.", 409);
+        var images = await loans.GuarantorImagePathsAsync(id, ct);
         await loans.DeleteAsync(id, ct);
         await tx.CommitAsync(ct);
+        DeleteFiles(images);
         return true;
+    }
+
+    /// <summary>Stores a guarantor photo / signature; the returned path is saved with the guarantor.</summary>
+    public async Task<UploadedImage> UploadGuarantorImageAsync(MemberImage kind, Stream content, long length, CancellationToken ct) =>
+        new(await files.SaveImageAsync(content, length, GuarantorImages.Folder, GuarantorImages.Prefix(kind), ct));
+
+    /// <summary>A saved guarantor image of a loan in the user's branch.</summary>
+    public async Task<StoredFile?> OpenGuarantorImageAsync(int loanId, string path, CancellationToken ct) =>
+        GuarantorImages.IsValid(path, MemberImage.Photo) || GuarantorImages.IsValid(path, MemberImage.Signature)
+            ? await loans.IsGuarantorImageAsync(user.BranchId, loanId, path, ct) ? files.Open(path) : null
+            : null;
+
+    private void DeleteFiles(IEnumerable<string> paths)
+    {
+        foreach (var path in paths) files.Delete(path);
     }
 
     private async Task<LoanRecord> BuildRecordAsync(LoanInput i, LoanReferences refs, CancellationToken ct)
@@ -136,6 +157,8 @@ public sealed class LoanService(ILoanRepository loans, LoanTermsCalculator terms
             g.AddressLine = Text.Clean(g.AddressLine, upper: true);
             g.MobileNo = Text.Clean(g.MobileNo);
             g.IdProofNo = Text.Clean(g.IdProofNo, upper: true);
+            g.PhotoPath = Text.Clean(g.PhotoPath);
+            g.SignaturePath = Text.Clean(g.SignaturePath);
         }
         foreach (var x in i.Collaterals) x.DepositAccountNo = Text.Clean(x.DepositAccountNo, upper: true);
     }
@@ -165,6 +188,8 @@ public sealed class LoanService(ILoanRepository loans, LoanTermsCalculator terms
         {
             v.Required(i.Guarantors[k].GuarantorName, $"guarantors[{k}].guarantorName");
             v.Pattern(i.Guarantors[k].MobileNo, MemberRules.MobilePattern, $"guarantors[{k}].mobileNo", "Enter a 10-digit mobile number.");
+            if (!GuarantorImages.IsValid(i.Guarantors[k].PhotoPath, MemberImage.Photo)) v.Add($"guarantors[{k}].photoPath", "Upload the photo again.");
+            if (!GuarantorImages.IsValid(i.Guarantors[k].SignaturePath, MemberImage.Signature)) v.Add($"guarantors[{k}].signaturePath", "Upload the signature again.");
         }
         for (var k = 0; k < i.Collaterals.Count; k++)
         {

@@ -1,4 +1,4 @@
-import { ApiError } from '../api/client'
+import { api } from '../api/client'
 
 export type ImageKind = 'photo' | 'signature'
 
@@ -10,17 +10,4 @@ export interface PendingImages {
 
 export const noPendingImages: PendingImages = { photo: null, signature: null }
 
-export async function uploadMemberImage(memberId: number, kind: ImageKind, file: File) {
-  const body = new FormData()
-  body.append('file', file)
-  const response = await fetch(`/api/members/${memberId}/image/${kind}`, {
-    method: 'POST',
-    body,
-    credentials: 'same-origin',
-    headers: { 'X-DJ-Client': 'web' },
-  })
-  if (!response.ok) {
-    const problem = response.headers.get('content-type')?.includes('json') ? await response.json() : { title: response.statusText }
-    throw new ApiError(response.status, problem)
-  }
-}
+export const uploadMemberImage = (memberId: number, kind: ImageKind, file: File) => api.upload(`/api/members/${memberId}/image/${kind}`, file)

@@ -33,13 +33,14 @@ type Method = 'GET' | 'POST' | 'PUT' | 'DELETE'
 async function request<T>(method: Method, url: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (method !== 'GET') headers['X-DJ-Client'] = 'web'
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const isForm = body instanceof FormData
+  if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
 
   const response = await fetch(url, {
     method,
     headers,
     credentials: 'same-origin',
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
   })
 
   if (response.status === 204) return undefined as T
@@ -63,6 +64,12 @@ export const api = {
   post: <T = void>(url: string, body?: unknown) => request<T>('POST', url, body ?? {}),
   put: <T = void>(url: string, body?: unknown) => request<T>('PUT', url, body ?? {}),
   delete: <T = void>(url: string) => request<T>('DELETE', url),
+  /** multipart/form-data upload of one file (field name "file"). */
+  upload: <T = void>(url: string, file: File) => {
+    const body = new FormData()
+    body.append('file', file)
+    return request<T>('POST', url, body)
+  },
 }
 
 export function errorMessage(error: unknown): string {

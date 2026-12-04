@@ -31,7 +31,9 @@ public sealed class LoanRepository(DbSession db) : ILoanRepository
         var tx = db.Transaction;
         using var multi = await c.QueryMultipleAsync(new CommandDefinition("""
             SELECT l.LoanId AS Id, l.LoanNo, l.ApplicationDate, l.BranchId, b.BranchName, l.Status,
-                   m.MemberNo, m.MemberName, m.GuardianName, m.FileNo, m.Gender, m.AddressLine AS MemberAddress,
+                   m.MemberId, m.MemberNo, m.MemberName,
+                   CAST(CASE WHEN m.PhotoPath IS NULL THEN 0 ELSE 1 END AS BIT) AS MemberHasPhoto,
+                   CAST(CASE WHEN m.SignaturePath IS NULL THEN 0 ELSE 1 END AS BIT) AS MemberHasSignature, m.GuardianName, m.FileNo, m.Gender, m.AddressLine AS MemberAddress,
                    m.MobileNo AS MemberMobile, m.Email AS MemberEmail, m.PinCode, ci.CityName, st.StateName,
                    l.PlanId, p.PlanCode, l.EmiMode, l.LoanAmount, l.InterestRate, l.TenureYears, l.TenureMonths,
                    l.NoOfInstallments, l.EmiAmount, l.EmiCalcMethod, l.IsEmiOverridden, l.NoOfUnits, l.EmiStartDate,
@@ -50,7 +52,7 @@ public sealed class LoanRepository(DbSession db) : ILoanRepository
             LEFT JOIN acc.Voucher v ON v.VoucherId = l.DisbursementVoucherId
             WHERE l.LoanId = @id AND l.BranchId = @branchId;
 
-            SELECT gm.MemberNo, g.GuarantorName, g.GuardianName, g.AddressLine, g.MobileNo, g.RelationId, g.IdProofNo
+            SELECT gm.MemberNo, g.GuarantorName, g.GuardianName, g.AddressLine, g.MobileNo, g.RelationId, g.IdProofNo, g.PhotoPath, g.SignaturePath
             FROM loan.LoanGuarantor g LEFT JOIN loan.Member gm ON gm.MemberId = g.MemberId
             WHERE g.LoanId = @id ORDER BY g.GuarantorId;
 
@@ -155,10 +157,10 @@ public sealed class LoanRepository(DbSession db) : ILoanRepository
             new { loanId }, tx, cancellationToken: ct));
         if (guarantors.Count > 0)
             await c.ExecuteAsync(new CommandDefinition("""
-                INSERT loan.LoanGuarantor (LoanId, MemberId, GuarantorName, GuardianName, AddressLine, MobileNo, RelationId, IdProofNo)
+                INSERT loan.LoanGuarantor (LoanId, MemberId, GuarantorName, GuardianName, AddressLine, MobileNo, RelationId, IdProofNo, PhotoPath, SignaturePath)
                 VALUES (@loanId, (SELECT MemberId FROM loan.Member WHERE MemberNo = @MemberNo), @GuarantorName, @GuardianName,
-                        @AddressLine, @MobileNo, @RelationId, @IdProofNo)
-                """, guarantors.Select(g => new { loanId, g.MemberNo, g.GuarantorName, g.GuardianName, g.AddressLine, g.MobileNo, g.RelationId, g.IdProofNo }),
+                        @AddressLine, @MobileNo, @RelationId, @IdProofNo, @PhotoPath, @SignaturePath)
+                """, guarantors.Select(g => new { loanId, g.MemberNo, g.GuarantorName, g.GuardianName, g.AddressLine, g.MobileNo, g.RelationId, g.IdProofNo, g.PhotoPath, g.SignaturePath }),
                 tx, cancellationToken: ct));
         if (collaterals.Count > 0)
             await c.ExecuteAsync(new CommandDefinition("""
@@ -175,6 +177,25 @@ public sealed class LoanRepository(DbSession db) : ILoanRepository
             INSERT loan.LoanStatusHistory (LoanId, ActionType, FromStatus, ToStatus, ActionDate, Remarks, ActionBy)
             VALUES (@loanId, @action, @fromStatus, @toStatus, @date, @remarks, @userId)
             """, new { loanId, action, fromStatus, toStatus, date, remarks, userId }, tx, cancellationToken: ct));
+    }
+
+    public async Task<IReadOnlyList<string>> GuarantorImagePathsAsync(int loanId, CancellationToken ct)
+    {
+        var (c, tx) = await db.CurrentAsync(ct);
+        return (await c.QueryAsync<string>(new CommandDefinition("""
+            SELECT PhotoPath FROM loan.LoanGuarantor WHERE LoanId = @loanId AND PhotoPath IS NOT NULL
+            UNION ALL
+            SELECT SignaturePath FROM loan.LoanGuarantor WHERE LoanId = @loanId AND SignaturePath IS NOT NULL
+            """, new { loanId }, tx, cancellationToken: ct))).AsList();
+    }
+
+    public async Task<bool> IsGuarantorImageAsync(int branchId, int loanId, string path, CancellationToken ct)
+    {
+        var (c, tx) = await db.CurrentAsync(ct);
+        return await c.ExecuteScalarAsync<int>(new CommandDefinition("""
+            SELECT COUNT(*) FROM loan.LoanGuarantor g JOIN loan.LoanApplication l ON l.LoanId = g.LoanId
+            WHERE g.LoanId = @loanId AND l.BranchId = @branchId AND (g.PhotoPath = @path OR g.SignaturePath = @path)
+            """, new { branchId, loanId, path }, tx, cancellationToken: ct)) > 0;
     }
 
     public async Task DeleteAsync(int id, CancellationToken ct)

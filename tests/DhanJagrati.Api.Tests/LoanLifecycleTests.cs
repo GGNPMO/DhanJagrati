@@ -223,12 +223,39 @@ public sealed class LoanLifecycleTests(ITestOutputHelper output)
         Assert.Contains(byEmployee.EnumerateArray(), r => r.Str("employeeCode") == advisor1Code && r.Int("closedLoans") == 1);
         await api.GetJson("/api/dashboard");
 
+        // ---------- Guarantor photo / signature, member images on the loan screen ----------
+        var lookup = await api.GetJson("/api/members/lookup?memberNo=M000000001");
+        Assert.False(lookup.GetProperty("hasPhoto").GetBoolean());
+        byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        async Task<string> UploadAsync(string kind)
+        {
+            using var form = new MultipartFormDataContent { { new ByteArrayContent(png), "file", "image.png" } };
+            return (await api.PostAsync($"/api/loans/guarantor-images/{kind}", form).Expect(200)).Str("path");
+        }
+        var guarantorPhoto = await UploadAsync("photo");
+        var guarantorSign = await UploadAsync("signature");
+        Assert.Matches("^guarantors/photo-[0-9a-f]{32}\\.png$", guarantorPhoto);
+
         // ---------- Approve -> dis-approve -> reject -> delete ----------
         var loan2 = (await api.PostJson("/api/loans", new
         {
             memberNo = "M000000001", planId, loanAmount = 10000, employeeCode = advisor1Code, disbursementMode = "CASH",
-            emiStartDate = today.AddMonths(1).ToString("yyyy-MM-dd")
+            emiStartDate = today.AddMonths(1).ToString("yyyy-MM-dd"),
+            guarantors = new[] { new { guarantorName = "Ram Prasad", photoPath = guarantorPhoto, signaturePath = guarantorSign } }
         }, 201)).Int("id");
+        var loan2Detail = await api.GetJson($"/api/loans/{loan2}");
+        Assert.Equal(guarantorPhoto, loan2Detail.GetProperty("guarantors")[0].Str("photoPath"));
+        Assert.Equal(memberId, loan2Detail.Int("memberId"));
+        var image = await api.GetAsync($"/api/loans/{loan2}/guarantor-image?path={Uri.EscapeDataString(guarantorPhoto)}");
+        Assert.Equal("image/png", image.Content.Headers.ContentType?.MediaType);
+        await api.GetAsync($"/api/loans/{loan2}/guarantor-image?path=guarantors/photo-{new string('0', 32)}.png").Expect(404);
+        await api.GetAsync($"/api/loans/{loanId}/guarantor-image?path={Uri.EscapeDataString(guarantorPhoto)}").Expect(404); // other loan
+        // A path not produced by the upload is refused, and so is a signature file used as the photo
+        await api.PutJson($"/api/loans/{loan2}", new
+        {
+            memberNo = "M000000001", planId, loanAmount = 10000, employeeCode = advisor1Code, applicationDate = today,
+            guarantors = new[] { new { guarantorName = "Ram Prasad", photoPath = "../appsettings.json", signaturePath = guarantorPhoto } }
+        }, 400);
         Assert.True((await api.PostJson("/api/loan-approvals/approve", new { loanIds = new[] { loan2 }, date = today }))[0].GetProperty("success").GetBoolean());
         await api.DeleteAsync($"/api/loans/{loan2}").Expect(409);                     // approved loans cannot be deleted
         Assert.True((await api.PostJson("/api/loan-approvals/disapprove", new { loanIds = new[] { loan2 }, date = today }))[0].GetProperty("success").GetBoolean());

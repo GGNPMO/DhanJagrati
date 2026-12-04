@@ -1,5 +1,6 @@
 using DhanJagrati.Api.Hosting;
 using DhanJagrati.Application.Loans;
+using DhanJagrati.Application.Members;
 
 namespace DhanJagrati.Api.Endpoints;
 
@@ -42,6 +43,17 @@ public static class LoanEndpoints
             await service.DeleteAsync(id, ct) ? Results.NoContent() : Results.NotFound())
             .AddEndpointFilter(new RoleFilter(ApproveRoles));
 
+        // ---- Guarantor photo / signature: upload first, the returned path is saved with the guarantor ----
+        loans.MapPost("/guarantor-images/{kind}", async (string kind, IFormFile file, LoanService service, CancellationToken ct) =>
+        {
+            if (ImageKind(kind) is not { } image) return Results.NotFound();
+            await using var content = file.OpenReadStream();
+            return Results.Ok(await service.UploadGuarantorImageAsync(image, content, file.Length, ct));
+        }).AddEndpointFilter(new RoleFilter(EditRoles)).DisableAntiforgery();
+
+        loans.MapGet("/{id:int}/guarantor-image", async (int id, string path, LoanService service, CancellationToken ct) =>
+            await service.OpenGuarantorImageAsync(id, path, ct) is { } f ? Results.File(f.FullPath, f.ContentType) : Results.NotFound());
+
         // ---- Loan approve ----
         var approval = api.MapGroup("/loan-approvals").WithTags("Loan approve");
 
@@ -72,4 +84,11 @@ public static class LoanEndpoints
             return Results.NoContent();
         });
     }
+
+    private static MemberImage? ImageKind(string kind) => kind.ToLowerInvariant() switch
+    {
+        "photo" => MemberImage.Photo,
+        "signature" => MemberImage.Signature,
+        _ => null
+    };
 }

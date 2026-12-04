@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+using DhanJagrati.Application.Members;
 using DhanJagrati.Domain.Loans;
 
 namespace DhanJagrati.Application.Loans;
@@ -47,6 +49,9 @@ public sealed class GuarantorInput
     public string? MobileNo { get; set; }
     public int? RelationId { get; set; }
     public string? IdProofNo { get; set; }
+    /// <summary>Path returned by the guarantor image upload (see <see cref="GuarantorImages"/>).</summary>
+    public string? PhotoPath { get; set; }
+    public string? SignaturePath { get; set; }
 }
 
 public sealed class CollateralInput
@@ -93,7 +98,10 @@ public sealed class LoanDetail
     public string BranchName { get; init; } = "";
     public string Status { get; init; } = "";
     // Member
+    public int MemberId { get; init; }
     public string MemberNo { get; init; } = "";
+    public bool MemberHasPhoto { get; init; }
+    public bool MemberHasSignature { get; init; }
     public string MemberName { get; init; } = "";
     public string? GuardianName { get; init; }
     public string? FileNo { get; init; }
@@ -155,6 +163,8 @@ public sealed class GuarantorRow
     public string? MobileNo { get; init; }
     public int? RelationId { get; init; }
     public string? IdProofNo { get; init; }
+    public string? PhotoPath { get; init; }
+    public string? SignaturePath { get; init; }
 }
 
 public sealed class CollateralRow
@@ -339,3 +349,20 @@ public sealed class LoanCard
 }
 
 public sealed record CardPrintRequest(string CardType);
+
+public sealed record UploadedImage(string Path);
+
+/// <summary>Guarantor photo / signature files: uploaded first, then saved with the guarantor row.</summary>
+public static partial class GuarantorImages
+{
+    public const string Folder = "guarantors";
+
+    public static string Prefix(MemberImage kind) => kind == MemberImage.Signature ? "signature" : "photo";
+
+    /// <summary>Only paths produced by the upload are accepted (no client-chosen file names).</summary>
+    public static bool IsValid(string? path, MemberImage kind) =>
+        path is null || (UploadedPath().IsMatch(path) && path.StartsWith($"{Folder}/{Prefix(kind)}-", StringComparison.Ordinal));
+
+    [GeneratedRegex(@"^guarantors/(photo|signature)-[0-9a-f]{32}\.(jpg|png)$")]
+    private static partial Regex UploadedPath();
+}

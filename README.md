@@ -48,6 +48,7 @@ sqlcmd -S <server> -d DhanJagrati -U <login> -C -b -I -i scheema\dhanjagrati_pat
 sqlcmd -S <server> -d DhanJagrati -U <login> -C -b -I -i scheema\dhanjagrati_patches\003_unique_pan.sql
 sqlcmd -S <server> -d DhanJagrati -U <login> -C -b -I -i scheema\dhanjagrati_patches\004_member_category_kyc.sql
 sqlcmd -S <server> -d DhanJagrati -U <login> -C -b -I -i scheema\dhanjagrati_patches\005_member_address_identity_proof.sql
+sqlcmd -S <server> -d DhanJagrati -U <login> -C -b -I -i scheema\dhanjagrati_patches\006_guarantor_images.sql
 ```
 
 Patches record themselves in `sec.SchemaVersion` and are skipped if already applied. The API requires all patches. Use `-I` (quoted identifiers on); tables with computed columns reject writes without it.

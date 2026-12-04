@@ -1,47 +1,15 @@
-import { Badge, Button, FileButton, Group, Image, SimpleGrid, Stack, Text } from '@mantine/core'
+import { Badge, Button, Group, SimpleGrid, Text } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { IconUpload } from '@tabler/icons-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { api, errorMessage } from '../api/client'
+import { ImageSlot } from '../components/ImageSlot'
 import { Section } from '../components/Section'
 import { uploadMemberImage, type ImageKind, type PendingImages } from './memberImages'
 import type { MemberDetail } from './types'
 
 const labels: Record<ImageKind, string> = { photo: 'Customer Photo', signature: 'Customer Signature' }
 const heights: Record<ImageKind, number> = { photo: 140, signature: 70 }
-
-/** Local preview of a file that is not uploaded yet. */
-function FilePreview({ file, kind }: { file: File; kind: ImageKind }) {
-  const url = useMemo(() => URL.createObjectURL(file), [file])
-  useEffect(() => () => URL.revokeObjectURL(url), [url])
-  return <Image src={url} h={heights[kind]} w="auto" fit="contain" radius="sm" />
-}
-
-function Slot(props: { kind: ImageKind; preview: React.ReactNode; canBrowse: boolean; loading?: boolean; onFile: (file: File) => void }) {
-  const { kind, preview, canBrowse, loading, onFile } = props
-  return (
-    <Stack gap={6} align="center">
-      <Text size="sm" fw={500}>
-        {labels[kind]}
-      </Text>
-      {preview ?? (
-        <Text size="xs" c="dimmed" h={heights[kind]}>
-          Not uploaded
-        </Text>
-      )}
-      {canBrowse && (
-        <FileButton accept="image/jpeg,image/png" onChange={(file) => file && onFile(file)}>
-          {(p) => (
-            <Button {...p} size="xs" variant="light" leftSection={<IconUpload size={14} />} loading={loading}>
-              Browse
-            </Button>
-          )}
-        </FileButton>
-      )}
-    </Stack>
-  )
-}
 
 const hint = (
   <Text size="xs" c="dimmed" mt="xs">
@@ -52,12 +20,7 @@ const hint = (
 /** New member: pick photo / signature now, they are uploaded after Save. */
 export function PendingPhotoPanel({ value, onChange, disabled }: { value: PendingImages; onChange: (v: PendingImages) => void; disabled: boolean }) {
   const slot = (kind: ImageKind) => (
-    <Slot
-      kind={kind}
-      canBrowse={!disabled}
-      preview={value[kind] ? <FilePreview file={value[kind]} kind={kind} /> : null}
-      onFile={(file) => onChange({ ...value, [kind]: file })}
-    />
+    <ImageSlot label={labels[kind]} height={heights[kind]} canBrowse={!disabled} file={value[kind]} onFile={(file) => onChange({ ...value, [kind]: file })} />
   )
   return (
     <Section title="Photo / Signature">
@@ -92,11 +55,12 @@ export function MemberPhotoPanel({ member, canEdit, canVerify }: { member: Membe
   })
 
   const slot = (kind: ImageKind, present: boolean) => (
-    <Slot
-      kind={kind}
+    <ImageSlot
+      label={labels[kind]}
+      height={heights[kind]}
       canBrowse={canEdit}
       loading={uploadImage.isPending && uploadImage.variables?.kind === kind}
-      preview={present ? <Image src={`/api/members/${member.id}/image/${kind}?v=${version}`} h={heights[kind]} w="auto" fit="contain" radius="sm" /> : null}
+      src={present ? `/api/members/${member.id}/image/${kind}?v=${version}` : null}
       onFile={(file) => uploadImage.mutate({ kind, file })}
     />
   )

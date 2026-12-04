@@ -17,6 +17,8 @@ export interface GuarantorRow {
   mobileNo: string | null
   relationId: number | null
   idProofNo: string | null
+  photoPath: string | null
+  signaturePath: string | null
 }
 
 export interface CollateralRow {
@@ -33,7 +35,10 @@ export interface LoanDetail {
   branchId: number
   branchName: string
   status: string
+  memberId: number
   memberNo: string
+  memberHasPhoto: boolean
+  memberHasSignature: boolean
   memberName: string
   guardianName: string | null
   fileNo: string | null
