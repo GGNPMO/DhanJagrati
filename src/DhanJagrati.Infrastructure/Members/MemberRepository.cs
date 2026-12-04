@@ -83,16 +83,11 @@ public sealed class MemberRepository(DbSession db) : IMemberRepository
         return await c.ExecuteScalarAsync<int?>(new CommandDefinition(sql, new { branchId, from = fromMemberNo ?? "" }, transaction: tx, cancellationToken: ct));
     }
 
-    public async Task<int> AddAsync(int branchId, int userId, MemberInput input, CancellationToken ct)
+    public async Task<int> AddAsync(string memberNo, int branchId, int userId, MemberInput input, CancellationToken ct)
     {
-        var c = await db.OpenAsync(ct);
-        var tx = db.Transaction;
-        await using var scope = await db.BeginAsync(ct);
-            tx = db.Transaction;
-        var memberNo = await SqlGuard.NextNumberAsync(c, tx, "MEMBER", 0, ct);
+        var (c, tx) = await db.CurrentAsync(ct);
         var p = new DynamicParameters(input);
         p.AddDynamicParams(new { MemberNo = memberNo, BranchId = branchId, CreatedBy = userId });
-
         var sql = $"""
             INSERT loan.Member (MemberNo, BranchId, CreatedBy, RefMemberId, {string.Join(", ", Columns)})
             OUTPUT INSERTED.MemberId
@@ -100,10 +95,7 @@ public sealed class MemberRepository(DbSession db) : IMemberRepository
                     (SELECT MemberId FROM loan.Member WHERE MemberNo = @RefMemberNo),
                     {string.Join(", ", Columns.Select(col => "@" + col))})
             """;
-        var id = await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition(sql, p, transaction: tx, cancellationToken: ct)),
-            DuplicateFallback);
-        await scope.CommitAsync(ct);
-        return id;
+        return await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition(sql, p, tx, cancellationToken: ct)), DuplicateFallback);
     }
 
     public async Task<bool> UpdateAsync(int branchId, int userId, int id, MemberInput input, CancellationToken ct)

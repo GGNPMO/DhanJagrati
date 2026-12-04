@@ -1,30 +1,9 @@
 using Dapper;
+using DhanJagrati.Application.Security;
 
 namespace DhanJagrati.Infrastructure.Security;
 
-public sealed record UserRecord(
-    int UserId, string UserName, string DisplayName, string? PasswordHash, string RoleCode,
-    int DefaultBranchId, bool MustChangePassword, int FailedLoginCount, DateTime? LockedUntil, bool IsActive);
-
-public sealed class SessionInfo
-{
-    public Guid SessionId { get; init; }
-    public int UserId { get; init; }
-    public string UserName { get; init; } = "";
-    public string DisplayName { get; init; } = "";
-    public string RoleCode { get; init; } = "";
-    public int BranchId { get; init; }
-    public string BranchCode { get; init; } = "";
-    public string BranchName { get; init; } = "";
-    public DateOnly BusinessDate { get; init; }
-    public bool MustChangePassword { get; init; }
-}
-
-public sealed record BranchOption(int BranchId, string BranchCode, string BranchName, bool IsHeadOffice);
-
-public sealed record CompanyInfo(string CompanyName, string? AddressLine, string? City, string? PinCode);
-
-public sealed class SecurityRepository(DbSession db)
+public sealed class SecurityRepository(DbSession db) : ISecurityRepository
 {
     public async Task<UserRecord?> FindUserAsync(string userName, CancellationToken ct)
     {
@@ -61,21 +40,14 @@ public sealed class SecurityRepository(DbSession db)
             """, new { userId, maxAttempts, lockSeconds = (int)lockFor.TotalSeconds }, transaction: tx, cancellationToken: ct));
     }
 
-    /// <summary>Resets the failure counter and opens a session on the user's default branch.</summary>
-    public async Task<Guid> StartSessionAsync(UserRecord user, DateOnly businessDate, string? clientIp, CancellationToken ct)
+    public async Task StartSessionAsync(Guid sessionId, UserRecord user, DateOnly businessDate, string? clientIp, CancellationToken ct)
     {
-        var c = await db.OpenAsync(ct);
-        var tx = db.Transaction;
-        await using var scope = await db.BeginAsync(ct);
-            tx = db.Transaction;
-        var sessionId = Guid.NewGuid();
+        var (c, tx) = await db.CurrentAsync(ct);
         await c.ExecuteAsync(new CommandDefinition("""
             UPDATE sec.AppUser SET FailedLoginCount = 0, LockedUntil = NULL, LastLoginAt = SYSUTCDATETIME() WHERE UserId = @UserId;
             INSERT sec.UserSession (SessionId, UserId, BranchId, BusinessDate, ClientIp)
             VALUES (@sessionId, @UserId, @DefaultBranchId, @businessDate, @clientIp);
-            """, new { user.UserId, user.DefaultBranchId, sessionId, businessDate, clientIp }, transaction: tx, cancellationToken: ct));
-        await scope.CommitAsync(ct);
-        return sessionId;
+            """, new { user.UserId, user.DefaultBranchId, sessionId, businessDate, clientIp }, tx, cancellationToken: ct));
     }
 
     public async Task<SessionInfo?> GetActiveSessionAsync(Guid sessionId, int userId, TimeSpan idleTimeout, CancellationToken ct)

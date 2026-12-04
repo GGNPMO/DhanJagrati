@@ -10,21 +10,21 @@ Web replacement for the legacy desktop application (screens in `screen shot/`): 
 ## Backend architecture (Clean Architecture)
 
 Dependencies point inwards only: `Api -> Application -> Domain`, `Infrastructure -> Application`.
+`tests/DhanJagrati.Api.Tests/ArchitectureTests.cs` fails the build if a reference breaks this rule.
 
 | Project | Contains | Depends on |
 |---|---|---|
-| `src/DhanJagrati.Domain` | Business rules with no I/O: EMI calculation and schedule, recovery maths, member rules (age, KYC documents, Aadhaar/PAN formats), `DomainException` | nothing |
-| `src/DhanJagrati.Application` | Use cases per module (e.g. `Members/MemberService`), request/response models, validation, and the **ports** the use cases need: `IMemberRepository`, `IClock`, `IUserContext`, `IFileStore` | Domain |
-| `src/DhanJagrati.Infrastructure` | Adapters for the ports: SQL Server/Dapper repositories, file store, business clock; `AddInfrastructure(...)` | Application |
-| `src/DhanJagrati.Api` | HTTP only: endpoints, cookie session, role filters, error mapping, hardening, `HttpUserContext`; composition root (`Program.cs`) | Application, Infrastructure (wiring only) |
+| `src/DhanJagrati.Domain` | Pure business rules: EMI calculation and schedule, recovery allocation / late fee / settlement quote, double-entry journal rules, member rules (age, KYC documents, Aadhaar/PAN formats), `DomainException` | nothing |
+| `src/DhanJagrati.Application` | One folder per module (Members, Loans, Recovery, Savings, Accounts, Employees, Masters, Admin, Security) with its use-case service, request/response models, validation and the **ports** it needs (`IMemberRepository`, `ILoanRepository`, ...). Shared services: `PostingService` (vouchers), `SavingTransactionPoster`, `LoanTermsCalculator`, `BranchAccessPolicy`. Cross-cutting ports in `Abstractions`: `IUnitOfWork`, `INumberSeries`, `IClock`, `IUserContext`, `IFileStore`, `IPasswordHasher` | Domain |
+| `src/DhanJagrati.Infrastructure` | Adapters only: SQL Server / Dapper repositories (no business rules), `DbSession` (one connection per request, implements `IUnitOfWork` and `INumberSeries`), file store, business clock; `AddInfrastructure(...)` | Application |
+| `src/DhanJagrati.Api` | HTTP only: minimal-API endpoints that call Application services, cookie session, role filters, error mapping, hardening; adapters for the host (`HttpUserContext`, `IdentityPasswordHasher`); composition root `Program.cs` | Application (+ Infrastructure for wiring) |
 
 Rules for new code:
 - Endpoints call an Application service, never a repository or SQL.
-- Validation and business decisions live in Application/Domain; repositories only read and write.
-- Anything external (database, disk, time, current user) is reached through an interface in `Application/Abstractions` or the module's repository interface.
-- Tests: `tests/DhanJagrati.Domain.Tests` (pure rules), `tests/DhanJagrati.Application.Tests` (use cases with in-memory fakes, no database), `tests/DhanJagrati.Api.Tests` (end-to-end against SQL Server when `DJ_TEST_SQL` is set).
-
-Migration status: **Members** follows this structure. Loans, Recovery, Accounts, Employees, Savings, Masters, Admin and Security still have their rules inside Infrastructure classes that the endpoints call directly; they are being moved module by module.
+- Validation and business decisions live in Application/Domain; repositories only read and write and never open transactions.
+- A use case that changes several tables wraps the calls in `await using var tx = await uow.BeginAsync(ct)` ... `await tx.CommitAsync(ct)`; every repository call in between joins that transaction.
+- Anything external (database, disk, time, current user, password hashing) is reached through an interface in `Application/Abstractions` or the module's port.
+- Tests: `tests/DhanJagrati.Domain.Tests` (pure rules), `tests/DhanJagrati.Application.Tests` (use cases with in-memory fakes, no database), `tests/DhanJagrati.Api.Tests` (architecture rules, pipeline, and the end-to-end business day against SQL Server when `DJ_TEST_SQL` is set).
 
 ## Status
 

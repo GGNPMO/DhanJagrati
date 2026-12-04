@@ -5,7 +5,7 @@ namespace DhanJagrati.Api.Hosting;
 /// <summary><see cref="IUserContext"/> from the validated session of the current request.</summary>
 public sealed class HttpUserContext(IHttpContextAccessor accessor) : IUserContext
 {
-    private Infrastructure.Security.SessionInfo Session =>
+    private Application.Security.SessionInfo Session =>
         (accessor.HttpContext ?? throw new InvalidOperationException("No HTTP request in progress.")).Session();
 
     public int UserId => Session.UserId;

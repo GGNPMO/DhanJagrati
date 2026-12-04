@@ -1,5 +1,5 @@
 using System.Security.Claims;
-using DhanJagrati.Infrastructure.Security;
+using DhanJagrati.Application.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 
@@ -9,7 +9,6 @@ public static class SessionAuth
 {
     public const string SessionIdClaim = "dj:sid";
     private const string SessionItemKey = "dj:session";
-    public static readonly TimeSpan IdleTimeout = TimeSpan.FromMinutes(60);
 
     public static IServiceCollection AddSessionAuth(this IServiceCollection services, IWebHostEnvironment env)
     {
@@ -45,8 +44,8 @@ public static class SessionAuth
             return;
         }
 
-        var repo = ctx.HttpContext.RequestServices.GetRequiredService<SecurityRepository>();
-        var session = await repo.GetActiveSessionAsync(sessionId, userId, IdleTimeout, ctx.HttpContext.RequestAborted);
+        var auth = ctx.HttpContext.RequestServices.GetRequiredService<AuthService>();
+        var session = await auth.ValidateSessionAsync(sessionId, userId, ctx.HttpContext.RequestAborted);
         if (session is null)
         {
             ctx.RejectPrincipal();

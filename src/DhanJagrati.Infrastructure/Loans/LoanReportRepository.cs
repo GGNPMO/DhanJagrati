@@ -1,42 +1,38 @@
 using System.Data;
 using Dapper;
+using DhanJagrati.Application.Loans;
 
 namespace DhanJagrati.Infrastructure.Loans;
 
 /// <summary>LOAN MASTER reports (7.1 - 7.5). Rows are returned as column/value maps for the generic report grid.</summary>
-public sealed class LoanReportRepository(DbSession db)
+public sealed class LoanReportRepository(DbSession db) : ILoanReportQueries
 {
-    private static readonly string[] ApplicationTypes = ["APPLICATION", "SANCTION", "PAYMENT", "WITH_SAVING"];
 
-    public async Task<IReadOnlyList<IDictionary<string, object?>>> ApplicationsAsync(int branchId, DateOnly from, DateOnly to, string? reportType,
+    public async Task<IReadOnlyList<IDictionary<string, object?>>> ApplicationsAsync(int branchId, DateOnly from, DateOnly to, string reportType,
         string? loanNo, string? memberNo, int? planId, CancellationToken ct)
     {
-        var type = Text.Clean(reportType, upper: true);
-        if (type is null || !ApplicationTypes.Contains(type)) type = "APPLICATION";
         return await ProcAsync("loan.usp_LoanApplicationReport", new
         {
-            BranchId = branchId, FromDate = from, ToDate = to, ReportType = type,
-            LoanNo = Text.Clean(loanNo, upper: true), MemberNo = Text.Clean(memberNo, upper: true), PlanId = planId
+            BranchId = branchId, FromDate = from, ToDate = to, ReportType = reportType, LoanNo = loanNo, MemberNo = memberNo, PlanId = planId
         }, ct);
     }
 
     public Task<IReadOnlyList<IDictionary<string, object?>>> RecoveryDueAsync(int branchId, DateOnly from, DateOnly to, string? employeeCode, int? groupId, string? emiMode, CancellationToken ct) =>
         ProcAsync("loan.usp_RecoveryDueReport", new
         {
-            BranchId = branchId, FromDate = from, ToDate = to, EmployeeCode = Text.Clean(employeeCode, upper: true), GroupId = groupId,
-            EmiMode = Text.Clean(emiMode, upper: true) is { } m && "DWFM".Contains(m) && m.Length == 1 ? m : null
+            BranchId = branchId, FromDate = from, ToDate = to, EmployeeCode = employeeCode, GroupId = groupId, EmiMode = emiMode
         }, ct);
 
     public Task<IReadOnlyList<IDictionary<string, object?>>> EmployeeWiseAsync(string? employeeCode, string? employeeName, int? rankId, CancellationToken ct) =>
         ProcAsync("loan.usp_EmployeeWiseLoanReport", new
         {
-            EmployeeCode = Text.Clean(employeeCode, upper: true), EmployeeName = Text.Clean(employeeName, upper: true), RankId = rankId
+            EmployeeCode = employeeCode, EmployeeName = employeeName, RankId = rankId
         }, ct);
 
     public Task<IReadOnlyList<IDictionary<string, object?>>> RecoveryLedgerAsync(int branchId, DateOnly from, DateOnly to, string? employeeCode, string? loanNo, CancellationToken ct) =>
         ProcAsync("loan.usp_LoanRecoveryLedger", new
         {
-            BranchId = branchId, FromDate = from, ToDate = to, EmployeeCode = Text.Clean(employeeCode, upper: true), LoanNo = Text.Clean(loanNo, upper: true)
+            BranchId = branchId, FromDate = from, ToDate = to, EmployeeCode = employeeCode, LoanNo = loanNo
         }, ct);
 
     /// <summary>Loans closed in the period, whether by settlement or by full repayment.</summary>
@@ -65,7 +61,7 @@ public sealed class LoanReportRepository(DbSession db)
             WHERE l.BranchId = @branchId AND l.Status = 'CLOSED' AND l.ClosedOn BETWEEN @from AND @to
               AND (@loanNo IS NULL OR l.LoanNo = @loanNo)
             ORDER BY l.ClosedOn, l.LoanNo
-            """, new { branchId, from, to, loanNo = Text.Clean(loanNo, upper: true) }, transaction: tx, cancellationToken: ct));
+            """, new { branchId, from, to, loanNo }, transaction: tx, cancellationToken: ct));
         return rows.Select(Rows.ToDictionary).ToList();
     }
 

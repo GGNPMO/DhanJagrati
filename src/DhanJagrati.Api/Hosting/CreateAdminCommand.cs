@@ -1,19 +1,7 @@
 using System.Text;
-using DhanJagrati.Infrastructure.Security;
-using Microsoft.AspNetCore.Identity;
+using DhanJagrati.Application.Security;
 
 namespace DhanJagrati.Api.Hosting;
-
-/// <summary>Marker type for <see cref="PasswordHasher{TUser}"/>.</summary>
-public sealed class AppUserAccount;
-
-public static class PasswordPolicy
-{
-    public const string Description = "At least 8 characters with a letter and a digit.";
-
-    public static bool IsStrong(string? password) =>
-        password is { Length: >= 8 and <= 128 } && password.Any(char.IsLetter) && password.Any(char.IsDigit);
-}
 
 /// <summary>
 /// One-time setup run by the person deploying, on the server:
@@ -56,26 +44,19 @@ public static class CreateAdminCommand
             return 1;
         }
 
-        using var scope = services.CreateScope();
-        var repo = scope.ServiceProvider.GetRequiredService<SecurityRepository>();
-        var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<AppUserAccount>>();
-
-        var user = await repo.FindUserAsync(userName, CancellationToken.None);
-        if (user is null)
+        await using var scope = services.CreateAsyncScope();
+        var auth = scope.ServiceProvider.GetRequiredService<AuthService>();
+        var (result, user) = await auth.SetTemporaryPasswordAsync(userName, password, reset, CancellationToken.None);
+        switch (result)
         {
-            Console.Error.WriteLine($"User '{userName}' does not exist in sec.AppUser.");
-            return 1;
+            case TemporaryPasswordResult.UnknownUser:
+                Console.Error.WriteLine($"User '{userName}' does not exist in sec.AppUser.");
+                return 1;
+            case TemporaryPasswordResult.AlreadyHasPassword:
+                Console.Error.WriteLine($"'{userName}' already has a password. Use --reset to replace it.");
+                return 1;
         }
-
-        var updated = await repo.SetTemporaryPasswordAsync(userName, hasher.HashPassword(new AppUserAccount(), password!), reset, CancellationToken.None);
-        if (updated == 0)
-        {
-            Console.Error.WriteLine($"'{userName}' already has a password. Use --reset to replace it.");
-            return 1;
-        }
-
-        await repo.AuditAsync(userName, "PASSWORD_CHANGE", null, "create-admin", CancellationToken.None);
-        Console.WriteLine($"Password set for {userName} ({user.RoleCode}). It must be changed at first login.");
+        Console.WriteLine($"Password set for {userName} ({user!.RoleCode}). It must be changed at first login.");
         return 0;
     }
 

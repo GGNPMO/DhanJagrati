@@ -1,7 +1,6 @@
 using System.Text.Json;
 using DhanJagrati.Domain.Loans;
-using DhanJagrati.Infrastructure;
-using DhanJagrati.Infrastructure.Masters;
+using DhanJagrati.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;

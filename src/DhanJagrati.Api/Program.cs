@@ -4,9 +4,7 @@ using DhanJagrati.Api.Hosting;
 using DhanJagrati.Application;
 using DhanJagrati.Application.Abstractions;
 using DhanJagrati.Infrastructure;
-using DhanJagrati.Infrastructure.Admin;
-using DhanJagrati.Infrastructure.Security;
-using Microsoft.AspNetCore.Identity;
+using DhanJagrati.Application.Admin;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -23,7 +21,7 @@ builder.Services.AddInfrastructure(new InfrastructureOptions
 });
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<IUserContext, HttpUserContext>();
-builder.Services.AddSingleton<IPasswordHasher<AppUserAccount>, PasswordHasher<AppUserAccount>>();
+builder.Services.AddSingleton<IPasswordHasher, IdentityPasswordHasher>();
 
 builder.Services.AddHardening(builder.Configuration, builder.Environment);
 builder.Services.AddSessionAuth(builder.Environment);
@@ -64,9 +62,9 @@ app.UseAuthorization();
 if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 
-app.MapGet("/api/health", async (AdminRepository repo, CancellationToken ct) =>
+app.MapGet("/api/health", async (AdminService admin, CancellationToken ct) =>
 {
-    var database = await repo.CanConnectAsync(ct);
+    var database = await admin.CanConnectAsync(ct);
     return Results.Json(new { status = database ? "ok" : "degraded", database },
         statusCode: database ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
 }).AllowAnonymous();

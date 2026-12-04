@@ -170,4 +170,3 @@ public sealed record MemberReferenceCheck(bool RefMemberExists, bool GroupInBran
 
 public enum MemberImage { Photo, Signature }
 
-public enum DeleteOutcome { Deleted, NotFound, InUse }

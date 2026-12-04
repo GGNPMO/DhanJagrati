@@ -1,7 +1,7 @@
 namespace DhanJagrati.Application.Members;
 
 /// <summary>LOAN MASTER > Customer use cases. Works on the signed-in user's branch.</summary>
-public sealed class MemberService(IMemberRepository members, IUserContext user, IClock clock, IFileStore files)
+public sealed class MemberService(IMemberRepository members, IUnitOfWork uow, INumberSeries numbers, IUserContext user, IClock clock, IFileStore files)
 {
     public Task<IReadOnlyList<MemberListItem>> SearchAsync(string? search, CancellationToken ct) =>
         members.SearchAsync(user.BranchId, Text.Clean(search), ct);
@@ -28,7 +28,10 @@ public sealed class MemberService(IMemberRepository members, IUserContext user, 
     {
         input.RegistrationDate ??= user.BusinessDate;
         await ValidateAsync(input, null, ct);
-        return await members.AddAsync(user.BranchId, user.UserId, input, ct);
+        await using var tx = await uow.BeginAsync(ct);
+        var id = await members.AddAsync(await numbers.NextAsync("MEMBER", 0, ct), user.BranchId, user.UserId, input, ct);
+        await tx.CommitAsync(ct);
+        return id;
     }
 
     public async Task<bool> UpdateAsync(int id, MemberInput input, CancellationToken ct)

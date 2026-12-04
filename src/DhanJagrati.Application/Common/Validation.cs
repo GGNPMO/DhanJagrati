@@ -57,3 +57,6 @@ public static class Text
 
 /// <summary>First / Previous / Next / Last record navigation on the legacy-style screens.</summary>
 public enum Navigate { First, Previous, Next, Last }
+
+/// <summary>Result of deleting a row that other records may reference.</summary>
+public enum DeleteOutcome { Deleted, NotFound, InUse }

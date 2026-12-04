@@ -20,7 +20,6 @@
     <Using Include="DhanJagrati.Application.Abstractions" />
     <Using Include="DhanJagrati.Application.Common" />
     <Using Include="DhanJagrati.Domain.Common" />
-    <Using Include="DhanJagrati.Infrastructure.Persistence" />
   </ItemGroup>
 
 </Project>

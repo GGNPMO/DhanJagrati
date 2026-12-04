@@ -1,10 +1,10 @@
 using System.Text.Json;
 using DhanJagrati.Api.Hosting;
-using DhanJagrati.Infrastructure.Masters;
+using DhanJagrati.Application.Masters;
 
 namespace DhanJagrati.Api.Endpoints;
 
-/// <summary>MASTER menu: one set of CRUD endpoints for every definition in <see cref="MasterRegistry"/>.</summary>
+/// <summary>MASTER menu: one set of CRUD endpoints for every master schema.</summary>
 public static class MasterEndpoints
 {
     public static void MapMasterEndpoints(this IEndpointRouteBuilder app)
@@ -14,57 +14,19 @@ public static class MasterEndpoints
             .RequireAuthorization()
             .AddEndpointFilter<PasswordChangedFilter>();
 
-        group.MapGet("", async (string entity, int? parentId, string? search, bool? activeOnly,
-            HttpContext http, MasterRepository repo, CancellationToken ct) =>
-        {
-            if (!MasterRegistry.All.TryGetValue(entity, out var def)) return Results.NotFound();
-            var rows = await repo.ListAsync(def, http.Session().BranchId, parentId, search, activeOnly ?? false, ct);
-            return Results.Ok(rows.Select(ToDictionary));
-        });
+        group.MapGet("", async (string entity, int? parentId, string? search, bool? activeOnly, MasterService masters, CancellationToken ct) =>
+            await masters.ListAsync(entity, parentId, search, activeOnly ?? false, ct) is { } rows ? Results.Ok(rows) : Results.NotFound());
 
-        group.MapGet("/{id:int}", async (string entity, int id, HttpContext http, MasterRepository repo, CancellationToken ct) =>
-        {
-            if (!MasterRegistry.All.TryGetValue(entity, out var def)) return Results.NotFound();
-            var row = await repo.GetAsync(def, http.Session().BranchId, id, ct);
-            return row is null ? Results.NotFound() : Results.Ok(ToDictionary(row));
-        });
+        group.MapGet("/{id:int}", async (string entity, int id, MasterService masters, CancellationToken ct) =>
+            await masters.GetAsync(entity, id, ct) is (true, { } row) ? Results.Ok(row) : Results.NotFound());
 
-        group.MapPost("", async (string entity, Dictionary<string, JsonElement> body,
-            HttpContext http, MasterRepository repo, CancellationToken ct) =>
-        {
-            if (!MasterRegistry.All.TryGetValue(entity, out var def)) return Results.NotFound();
-            if (Forbidden(def, http) is { } denied) return denied;
-            var id = await repo.InsertAsync(def, http.Session().BranchId, body, ct);
-            return Results.Created($"/api/masters/{def.Key}/{id}", new { id });
-        });
+        group.MapPost("", async (string entity, Dictionary<string, JsonElement> body, MasterService masters, CancellationToken ct) =>
+            await masters.CreateAsync(entity, body, ct) is var (key, id) ? Results.Created($"/api/masters/{key}/{id}", new { id }) : Results.NotFound());
 
-        group.MapPut("/{id:int}", async (string entity, int id, Dictionary<string, JsonElement> body,
-            HttpContext http, MasterRepository repo, CancellationToken ct) =>
-        {
-            if (!MasterRegistry.All.TryGetValue(entity, out var def)) return Results.NotFound();
-            if (Forbidden(def, http) is { } denied) return denied;
-            return await repo.UpdateAsync(def, http.Session().BranchId, id, body, ct) ? Results.NoContent() : Results.NotFound();
-        });
+        group.MapPut("/{id:int}", async (string entity, int id, Dictionary<string, JsonElement> body, MasterService masters, CancellationToken ct) =>
+            await masters.UpdateAsync(entity, id, body, ct) == true ? Results.NoContent() : Results.NotFound());
 
-        group.MapDelete("/{id:int}", async (string entity, int id, HttpContext http, MasterRepository repo, CancellationToken ct) =>
-        {
-            if (!MasterRegistry.All.TryGetValue(entity, out var def)) return Results.NotFound();
-            if (Forbidden(def, http) is { } denied) return denied;
-            return await repo.DeleteAsync(def, http.Session().BranchId, id, ct) ? Results.NoContent() : Results.NotFound();
-        });
-    }
-
-    private static IResult? Forbidden(MasterDefinition def, HttpContext http) =>
-        http.Session().HasRole(def.WriteRoles)
-            ? null
-            : Results.Problem(title: "Your role cannot change master data.", statusCode: StatusCodes.Status403Forbidden);
-
-    private static Dictionary<string, object?> ToDictionary(dynamic row)
-    {
-        var source = (IDictionary<string, object?>)row;
-        var result = new Dictionary<string, object?>(source.Count);
-        foreach (var (key, value) in source)
-            result[key] = value is DateTime dt && dt.TimeOfDay == TimeSpan.Zero ? DateOnly.FromDateTime(dt) : value;
-        return result;
+        group.MapDelete("/{id:int}", async (string entity, int id, MasterService masters, CancellationToken ct) =>
+            await masters.DeleteAsync(entity, id, ct) == true ? Results.NoContent() : Results.NotFound());
     }
 }

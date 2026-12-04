@@ -1,38 +1,10 @@
 using Dapper;
+using DhanJagrati.Application.Admin;
 using Microsoft.Data.SqlClient;
 
 namespace DhanJagrati.Infrastructure.Admin;
 
-public sealed record AppSetting(string SettingKey, string SettingValue, string DataType, string? Description);
-
-public sealed class DayClosingRow
-{
-    public DateOnly BusinessDate { get; init; }
-    public string ClosedByName { get; init; } = "";
-    public DateTime ClosedAt { get; init; }
-    public string? Remarks { get; init; }
-}
-
-public sealed class LoanPlanEmiConfig
-{
-    public int PlanId { get; init; }
-    public string PlanCode { get; init; } = "";
-    public string EmiMode { get; init; } = "M";
-    public short TenureMonths { get; init; }
-    public short NoOfInstallments { get; init; }
-    public decimal ProcessingFeePct { get; init; }
-    public string EmiCalcMethod { get; init; } = "MANUAL";
-    public decimal? EmiFactor { get; init; }
-    public string RateBasis { get; init; } = "ANNUAL";
-    public string EmiRounding { get; init; } = "NEAREST";
-    public decimal EmiRoundTo { get; init; } = 1;
-    public string InterestSplit { get; init; } = "FLAT";
-    public bool AllowEmiOverride { get; init; }
-    public decimal? RateMale { get; init; }
-    public decimal? RateFemale { get; init; }
-}
-
-public sealed class AdminRepository(DbSession db)
+public sealed class AdminRepository(DbSession db) : IAdminRepository
 {
     public async Task<IReadOnlyList<AppSetting>> GetSettingsAsync(CancellationToken ct)
     {
@@ -65,16 +37,7 @@ public sealed class AdminRepository(DbSession db)
             """, new { branchId }, transaction: tx, cancellationToken: ct))).AsList();
     }
 
-    public async Task<bool> IsDayClosedAsync(int branchId, DateOnly date, CancellationToken ct)
-    {
-        var c = await db.OpenAsync(ct);
-        var tx = db.Transaction;
-        return await c.ExecuteScalarAsync<int>(new CommandDefinition(
-            "SELECT COUNT(*) FROM sec.DayClosing WHERE BranchId = @branchId AND BusinessDate = @date",
-            new { branchId, date }, transaction: tx, cancellationToken: ct)) > 0;
-    }
-
-    public async Task CloseDayAsync(int branchId, DateOnly date, int userId, string? remarks, CancellationToken ct)
+    public async Task<bool> CloseDayAsync(int branchId, DateOnly date, int userId, string? remarks, CancellationToken ct)
     {
         var c = await db.OpenAsync(ct);
         var tx = db.Transaction;
@@ -83,10 +46,11 @@ public sealed class AdminRepository(DbSession db)
             await c.ExecuteAsync(new CommandDefinition("""
                 INSERT sec.DayClosing (BranchId, BusinessDate, ClosedBy, Remarks) VALUES (@branchId, @date, @userId, @remarks)
                 """, new { branchId, date, userId, remarks }, transaction: tx, cancellationToken: ct));
+            return true;
         }
         catch (SqlException ex) when (SqlErrors.IsDuplicate(ex))
         {
-            throw new DomainException("This date is already closed for the branch.", 409);
+            return false;
         }
     }
 

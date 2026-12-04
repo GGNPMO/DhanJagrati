@@ -111,7 +111,7 @@ public static class SqlGuard
         await RunAsync(async () => { await action(); return 0; }, duplicateMessage);
 
     /// <summary>Next document number (sec.usp_NextNumber) inside the caller's transaction.</summary>
-    public static async Task<string> NextNumberAsync(SqlConnection connection, System.Data.IDbTransaction tx, string seriesKey, int branchId, CancellationToken ct)
+    public static async Task<string> NextNumberAsync(SqlConnection connection, System.Data.IDbTransaction? tx, string seriesKey, int branchId, CancellationToken ct)
     {
         var p = new DynamicParameters();
         p.Add("SeriesKey", seriesKey);

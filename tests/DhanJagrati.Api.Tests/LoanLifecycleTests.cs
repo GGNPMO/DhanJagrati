@@ -1,8 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
-using DhanJagrati.Api.Hosting;
-using DhanJagrati.Infrastructure.Security;
-using Microsoft.AspNetCore.Identity;
+using DhanJagrati.Application.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;
 
@@ -29,11 +27,10 @@ public sealed class LoanLifecycleTests(ITestOutputHelper output)
         var api = factory.Client();
 
         // ---------- Help: first login, forced password change ----------
-        using (var scope = factory.Services.CreateScope())
+        await using (var scope = factory.Services.CreateAsyncScope())
         {
-            var hasher = scope.ServiceProvider.GetRequiredService<IPasswordHasher<AppUserAccount>>();
-            var security = scope.ServiceProvider.GetRequiredService<SecurityRepository>();
-            await security.SetTemporaryPasswordAsync("SYSTEM", hasher.HashPassword(new AppUserAccount(), "Temp@1234"), overwrite: true, default);
+            var (result, _) = await scope.ServiceProvider.GetRequiredService<AuthService>().SetTemporaryPasswordAsync("SYSTEM", "Temp@1234", reset: true, default);
+            Assert.Equal(TemporaryPasswordResult.Set, result);
         }
         await api.PostJson("/api/auth/login", new { userName = "SYSTEM", password = "wrong-pass1" }, 401);
         await api.PostJson("/api/auth/login", new { userName = "SYSTEM", password = "Temp@1234" }, 204);
@@ -226,6 +223,81 @@ public sealed class LoanLifecycleTests(ITestOutputHelper output)
         var byEmployee = await api.GetJson("/api/loan-reports/employee-wise");
         Assert.Contains(byEmployee.EnumerateArray(), r => r.Str("employeeCode") == advisor1Code && r.Int("closedLoans") == 1);
         await api.GetJson("/api/dashboard");
+
+        // ---------- Approve -> dis-approve -> reject -> delete ----------
+        var loan2 = (await api.PostJson("/api/loans", new
+        {
+            memberNo = "M000000001", planId, loanAmount = 10000, employeeCode = advisor1Code, disbursementMode = "CASH",
+            emiStartDate = today.AddMonths(1).ToString("yyyy-MM-dd")
+        }, 201)).Int("id");
+        Assert.True((await api.PostJson("/api/loan-approvals/approve", new { loanIds = new[] { loan2 }, date = today }))[0].GetProperty("success").GetBoolean());
+        await api.DeleteAsync($"/api/loans/{loan2}").Expect(409);                     // approved loans cannot be deleted
+        Assert.True((await api.PostJson("/api/loan-approvals/disapprove", new { loanIds = new[] { loan2 }, date = today }))[0].GetProperty("success").GetBoolean());
+        Assert.Equal("PENDING", (await api.GetJson($"/api/loans/{loan2}")).Str("status"));
+        Assert.Equal(0, (await api.GetJson($"/api/loans/{loan2}/schedule")).GetArrayLength());
+        var rejected = await api.PostJson("/api/loan-approvals/reject", new { loanIds = new[] { loan2, 999999 }, date = today, remarks = "Docs missing" });
+        Assert.True(rejected[0].GetProperty("success").GetBoolean());
+        Assert.False(rejected[1].GetProperty("success").GetBoolean());              // unknown loan: reported, batch continues
+        await api.DeleteAsync($"/api/loans/{loan2}").Expect(204);
+        await api.PostJson("/api/loan-approvals/approve", new { loanIds = Array.Empty<int>() }, 400);
+
+        // ---------- Bulk recovery ----------
+        var loan3 = (await api.PostJson("/api/loans", new
+        {
+            memberNo = "M000000001", planId, loanAmount = 30000, employeeCode = advisor2Code, disbursementMode = "CASH",
+            emiStartDate = today.AddMonths(1).ToString("yyyy-MM-dd")
+        }, 201)).Int("id");
+        await api.PostJson("/api/loan-approvals/approve", new { loanIds = new[] { loan3 }, date = today });
+        var dues = await api.GetJson($"/api/recoveries/bulk-due?employeeCode={advisor2Code}&from={today:yyyy-MM-dd}&to={today.AddMonths(2):yyyy-MM-dd}");
+        Assert.Contains(dues.EnumerateArray(), d => d.Int("loanId") == loan3);
+        var bulk = await api.PostJson("/api/recoveries/bulk", new
+        {
+            paymentMode = "CASH", employeeCode = advisor2Code, dueFrom = today, dueTo = today.AddMonths(2),
+            items = new[] { new { loanId = loan3, amount = 3330 }, new { loanId = loanId, amount = 100 } }
+        });
+        Assert.True(bulk[0].GetProperty("success").GetBoolean(), bulk.ToString());
+        Assert.False(bulk[1].GetProperty("success").GetBoolean());                  // loan 1 is closed: refused, loan 3 still posted
+        Assert.Equal(2, (await api.GetJson($"/api/recoveries/prefill?loanId={loan3}")).Int("nextInstallmentNo"));
+
+        // ---------- Manual voucher cancel ----------
+        var voucherId = (await api.PostJson("/api/accounts/vouchers", new
+        {
+            debitLedgerId = LedgerId("STAFF WELFARE EXPENSES A/C"), creditLedgerId = LedgerId("CASH A/C"), amount = 10, paymentMode = "CASH", narration = "Wrong entry"
+        }, 201)).GetProperty("id").GetInt64();
+        await api.PostJson($"/api/accounts/vouchers/{voucherId}/cancel", new { }, 204);
+        await api.PostJson($"/api/accounts/vouchers/{voucherId}/cancel", new { }, 409);
+
+        // ---------- Loan card ----------
+        var cards = await api.GetJson($"/api/loan-cards?loanNo={loan.Str("loanNo")}");
+        Assert.Equal(1, cards.GetArrayLength());
+        Assert.Equal(11, (await api.GetJson($"/api/loan-cards/{loanId}")).GetProperty("schedule").GetArrayLength());
+        await api.PostJson($"/api/loan-cards/{loanId}/printed", new { cardType = "loan" }, 204);
+        await api.PostJson($"/api/loan-cards/{loanId}/printed", new { cardType = "OTHER" }, 400);
+
+        // ---------- Attendance ----------
+        await api.PutJson("/api/attendance", new { date = today, entries = new[] { new { employeeId = advisor1, status = "P", inTime = "09:30", outTime = "18:00" } } });
+        Assert.Contains((await api.GetJson("/api/attendance")).EnumerateArray(), a => a.Int("employeeId") == advisor1 && a.Str("status") == "P");
+        await api.PutJson("/api/attendance", new { date = today, entries = new[] { new { employeeId = advisor1, status = "P", inTime = "18:00", outTime = "09:00" } } }, 400);
+        await api.PutJson("/api/attendance", new { date = today.AddDays(1), entries = Array.Empty<object>() }, 400);
+
+        // ---------- Users and branch selection ----------
+        var branchId = me.Int("branchId");
+        var userId = (await api.PostJson("/api/users", new
+        {
+            userName = "operator1", displayName = "Op One", roleCode = "OPERATOR", defaultBranchId = branchId, branchIds = new[] { branchId },
+            temporaryPassword = "Temp@5678"
+        }, 201)).Int("id");
+        Assert.Contains((await api.GetJson("/api/users")).EnumerateArray(), u => u.Str("userName") == "OPERATOR1");
+        await api.PostJson("/api/users", new { userName = "operator1", displayName = "Dup", roleCode = "OPERATOR", defaultBranchId = branchId, branchIds = new[] { branchId }, temporaryPassword = "Temp@5678" }, 409);
+        await api.PostJson($"/api/users/{userId}/reset-password", new { temporaryPassword = "short" }, 400);
+        await api.PostJson($"/api/users/{userId}/reset-password", new { temporaryPassword = "Reset@1234" }, 204);
+        Assert.Contains((await api.GetJson("/api/auth/branches")).EnumerateArray(), b => b.Int("branchId") == branchId);
+        await api.PostJson("/api/auth/select-branch", new { branchId, businessDate = today }, 204);
+        await api.PostJson("/api/auth/select-branch", new { branchId, businessDate = today.AddDays(1) }, 400);
+
+        // The extra postings above (approve, dis-approve, bulk receipt, cancelled voucher) keep the books balanced
+        tb = await api.GetJson($"/api/accounts/reports/trial-balance?from={from}&to={today:yyyy-MM-dd}");
+        Assert.Equal(tb.EnumerateArray().Sum(r => r.Dec("debit")), tb.EnumerateArray().Sum(r => r.Dec("credit")));
 
         // ---------- Day closing blocks further postings ----------
         await api.PostJson("/api/day-closing", new { businessDate = today, remarks = "End of day" }, 204);

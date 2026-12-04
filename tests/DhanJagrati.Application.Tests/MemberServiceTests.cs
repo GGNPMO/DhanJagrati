@@ -33,6 +33,15 @@ public class MemberServiceTests
         public void Delete(string? relativePath) { if (relativePath is not null) Deleted.Add(relativePath); }
     }
 
+    private sealed class FakeUnitOfWork : IUnitOfWork, INumberSeries, ITransactionScope
+    {
+        public Task<ITransactionScope> BeginAsync(CancellationToken ct) => Task.FromResult<ITransactionScope>(this);
+        public Task CommitAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task RollbackAsync(CancellationToken ct) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public Task<string> NextAsync(string seriesKey, int branchId, CancellationToken ct) => Task.FromResult("M000000042");
+    }
+
     private sealed class FakeMembers : IMemberRepository
     {
         public List<DuplicateMember> Duplicates { get; } = [];
@@ -47,7 +56,7 @@ public class MemberServiceTests
             Task.FromResult<IReadOnlyList<DuplicateMember>>(Duplicates.Where(d => d.MemberId != excludeId).ToList());
         public Task<MemberReferenceCheck> CheckReferencesAsync(int branchId, MemberInput input, int? selfId, CancellationToken ct) =>
             Task.FromResult(new MemberReferenceCheck(true, true, true));
-        public Task<int> AddAsync(int branchId, int userId, MemberInput input, CancellationToken ct) { Added = input; return Task.FromResult(42); }
+        public Task<int> AddAsync(string memberNo, int branchId, int userId, MemberInput input, CancellationToken ct) { Added = input; return Task.FromResult(42); }
         public Task<bool> UpdateAsync(int branchId, int userId, int id, MemberInput input, CancellationToken ct) => Task.FromResult(true);
         public Task<DeleteOutcome> DeleteAsync(int branchId, int id, CancellationToken ct) => Task.FromResult(DeleteResult);
         public Task<string?> GetImagePathAsync(int branchId, int id, MemberImage image, CancellationToken ct) =>
@@ -61,7 +70,7 @@ public class MemberServiceTests
     {
         var repo = new FakeMembers();
         var files = new FakeFiles();
-        return (new MemberService(repo, new FakeUser(), new FakeClock(), files), repo, files);
+        return (new MemberService(repo, new FakeUnitOfWork(), new FakeUnitOfWork(), new FakeUser(), new FakeClock(), files), repo, files);
     }
 
     private static MemberInput Valid() => new()

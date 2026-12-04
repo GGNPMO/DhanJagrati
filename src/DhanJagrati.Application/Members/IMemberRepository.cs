@@ -13,8 +13,7 @@ public interface IMemberRepository
     Task<IReadOnlyList<DuplicateMember>> FindDuplicatesAsync(string? aadhaarNo, string? panNo, int? excludeId, CancellationToken ct);
     Task<MemberReferenceCheck> CheckReferencesAsync(int branchId, MemberInput input, int? selfId, CancellationToken ct);
 
-    /// <summary>Inserts with the next member number; returns the new id.</summary>
-    Task<int> AddAsync(int branchId, int userId, MemberInput input, CancellationToken ct);
+    Task<int> AddAsync(string memberNo, int branchId, int userId, MemberInput input, CancellationToken ct);
     Task<bool> UpdateAsync(int branchId, int userId, int id, MemberInput input, CancellationToken ct);
     Task<DeleteOutcome> DeleteAsync(int branchId, int id, CancellationToken ct);
 

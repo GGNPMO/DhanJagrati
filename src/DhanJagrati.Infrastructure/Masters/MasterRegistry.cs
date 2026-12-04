@@ -1,3 +1,5 @@
+using DhanJagrati.Application.Masters;
+
 namespace DhanJagrati.Infrastructure.Masters;
 
 /// <summary>All simple master screens (MASTER menu). Adding a master = adding one definition here.</summary>
