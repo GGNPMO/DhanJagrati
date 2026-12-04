@@ -1,5 +1,5 @@
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Data.Security;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Infrastructure.Security;
 using Microsoft.AspNetCore.Identity;
 
 namespace DhanJagrati.Api.Endpoints;

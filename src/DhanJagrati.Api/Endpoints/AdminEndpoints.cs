@@ -1,6 +1,6 @@
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Core.Loans;
-using DhanJagrati.Data.Admin;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Domain.Loans;
+using DhanJagrati.Infrastructure.Admin;
 
 namespace DhanJagrati.Api.Endpoints;
 
@@ -38,7 +38,7 @@ public static class AdminEndpoints
         var closing = api.MapGroup("/day-closing").WithTags("Day closing");
         closing.MapGet("", (HttpContext http, AdminRepository repo, CancellationToken ct) =>
             repo.GetDayClosingsAsync(http.Session().BranchId, ct));
-        closing.MapPost("", async (DayClosingRequest body, HttpContext http, AdminRepository repo, BusinessClock clock, CancellationToken ct) =>
+        closing.MapPost("", async (DayClosingRequest body, HttpContext http, AdminRepository repo, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             var date = body.BusinessDate ?? s.BusinessDate;

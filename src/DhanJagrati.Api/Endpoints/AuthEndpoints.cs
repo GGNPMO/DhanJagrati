@@ -1,6 +1,6 @@
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Data.Admin;
-using DhanJagrati.Data.Security;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Infrastructure.Admin;
+using DhanJagrati.Infrastructure.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
@@ -43,7 +43,7 @@ public static class AuthEndpoints
 
     private static async Task<IResult> LoginAsync(
         LoginRequest request, HttpContext http, SecurityRepository repo,
-        IPasswordHasher<AppUserAccount> hasher, BusinessClock clock, CancellationToken ct)
+        IPasswordHasher<AppUserAccount> hasher, IClock clock, CancellationToken ct)
     {
         var userName = request.UserName?.Trim() ?? "";
         var ip = http.Connection.RemoteIpAddress?.ToString();
@@ -87,7 +87,7 @@ public static class AuthEndpoints
     }
 
     private static async Task<MeResponse> MeAsync(
-        HttpContext http, SecurityRepository security, AdminRepository admin, BusinessClock clock, CancellationToken ct)
+        HttpContext http, SecurityRepository security, AdminRepository admin, IClock clock, CancellationToken ct)
     {
         var s = http.Session();
         var company = await security.GetCompanyAsync(ct);
@@ -130,7 +130,7 @@ public static class AuthEndpoints
     }
 
     private static async Task<IResult> SelectBranchAsync(
-        SelectBranchRequest request, HttpContext http, SecurityRepository repo, BusinessClock clock, CancellationToken ct)
+        SelectBranchRequest request, HttpContext http, SecurityRepository repo, IClock clock, CancellationToken ct)
     {
         var s = http.Session();
         var today = clock.Today;

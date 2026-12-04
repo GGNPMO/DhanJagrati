@@ -1,6 +1,6 @@
 using System.Text.Json;
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Data.Masters;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Infrastructure.Masters;
 
 namespace DhanJagrati.Api.Endpoints;
 

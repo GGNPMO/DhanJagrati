@@ -1,9 +1,9 @@
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Data;
-using DhanJagrati.Data.Accounts;
-using DhanJagrati.Data.Admin;
-using DhanJagrati.Data.Loans;
-using DhanJagrati.Data.Members;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Infrastructure;
+using DhanJagrati.Infrastructure.Accounts;
+using DhanJagrati.Infrastructure.Admin;
+using DhanJagrati.Infrastructure.Loans;
+using DhanJagrati.Infrastructure.Members;
 
 namespace DhanJagrati.Api.Endpoints;
 
@@ -49,14 +49,14 @@ public static class LoanEndpoints
                 ? Results.ValidationProblem(new Dictionary<string, string[]> { ["loanAmount"] = ["Enter the loan amount."] })
                 : Results.Ok(await repo.PreviewAsync(request, http.Session().BusinessDate, ct)));
 
-        loans.MapPost("", async (LoanInput input, HttpContext http, LoanRepository repo, BusinessClock clock, CancellationToken ct) =>
+        loans.MapPost("", async (LoanInput input, HttpContext http, LoanRepository repo, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             var id = await repo.CreateAsync(s.BranchId, s.UserId, input, s.BusinessDate, clock.Today, ct);
             return Results.Created($"/api/loans/{id}", new { id });
         }).AddEndpointFilter(new RoleFilter(EditRoles));
 
-        loans.MapPut("/{id:int}", async (int id, LoanInput input, HttpContext http, LoanRepository repo, BusinessClock clock, CancellationToken ct) =>
+        loans.MapPut("/{id:int}", async (int id, LoanInput input, HttpContext http, LoanRepository repo, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             return await repo.UpdateAsync(s.BranchId, s.UserId, id, input, clock.Today, ct) ? Results.NoContent() : Results.NotFound();
@@ -77,15 +77,15 @@ public static class LoanEndpoints
             return service.ListAsync(s.BranchId, start, to ?? s.BusinessDate, status?.ToUpperInvariant() == "APPROVED" ? "APPROVED" : "PENDING", loanNo, ct);
         });
 
-        approval.MapPost("/approve", (ApprovalActionRequest body, HttpContext http, LoanApprovalService service, BusinessClock clock, CancellationToken ct) =>
+        approval.MapPost("/approve", (ApprovalActionRequest body, HttpContext http, LoanApprovalService service, IClock clock, CancellationToken ct) =>
             RunAsync(body, http, clock, (s, date) => service.ApproveAsync(s.BranchId, s.UserId, body.LoanIds, date, ct)))
             .AddEndpointFilter(new RoleFilter(ApproveRoles));
 
-        approval.MapPost("/disapprove", (ApprovalActionRequest body, HttpContext http, LoanApprovalService service, BusinessClock clock, CancellationToken ct) =>
+        approval.MapPost("/disapprove", (ApprovalActionRequest body, HttpContext http, LoanApprovalService service, IClock clock, CancellationToken ct) =>
             RunAsync(body, http, clock, (s, date) => service.DisapproveAsync(s.BranchId, s.UserId, body.LoanIds, date, body.Remarks, ct)))
             .AddEndpointFilter(new RoleFilter(ApproveRoles));
 
-        approval.MapPost("/reject", (ApprovalActionRequest body, HttpContext http, LoanApprovalService service, BusinessClock clock, CancellationToken ct) =>
+        approval.MapPost("/reject", (ApprovalActionRequest body, HttpContext http, LoanApprovalService service, IClock clock, CancellationToken ct) =>
             RunAsync(body, http, clock, (s, date) => service.RejectAsync(s.BranchId, s.UserId, body.LoanIds, date, body.Remarks, ct)))
             .AddEndpointFilter(new RoleFilter(ApproveRoles));
 
@@ -111,8 +111,8 @@ public static class LoanEndpoints
         });
     }
 
-    private static async Task<IResult> RunAsync(ApprovalActionRequest body, HttpContext http, BusinessClock clock,
-        Func<Data.Security.SessionInfo, DateOnly, Task<IReadOnlyList<ApprovalResult>>> action)
+    private static async Task<IResult> RunAsync(ApprovalActionRequest body, HttpContext http, IClock clock,
+        Func<Infrastructure.Security.SessionInfo, DateOnly, Task<IReadOnlyList<ApprovalResult>>> action)
     {
         var s = http.Session();
         var date = body.Date ?? s.BusinessDate;

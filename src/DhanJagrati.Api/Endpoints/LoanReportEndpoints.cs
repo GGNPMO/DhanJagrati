@@ -1,6 +1,6 @@
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Data.Accounts;
-using DhanJagrati.Data.Loans;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Infrastructure.Accounts;
+using DhanJagrati.Infrastructure.Loans;
 
 namespace DhanJagrati.Api.Endpoints;
 

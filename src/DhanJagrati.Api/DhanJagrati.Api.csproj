@@ -1,8 +1,8 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <ItemGroup>
-    <ProjectReference Include="..\DhanJagrati.Core\DhanJagrati.Core.csproj" />
-    <ProjectReference Include="..\DhanJagrati.Data\DhanJagrati.Data.csproj" />
+    <ProjectReference Include="..\DhanJagrati.Application\DhanJagrati.Application.csproj" />
+    <ProjectReference Include="..\DhanJagrati.Infrastructure\DhanJagrati.Infrastructure.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -15,5 +15,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>991e190d-ca54-4f8b-af61-b621cd7c849b</UserSecretsId>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="DhanJagrati.Application.Abstractions" />
+    <Using Include="DhanJagrati.Application.Common" />
+    <Using Include="DhanJagrati.Domain.Common" />
+    <Using Include="DhanJagrati.Infrastructure.Persistence" />
+  </ItemGroup>
 
 </Project>

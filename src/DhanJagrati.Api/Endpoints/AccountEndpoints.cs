@@ -1,6 +1,6 @@
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Data.Accounts;
-using DhanJagrati.Data.Members;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Infrastructure.Accounts;
+using DhanJagrati.Infrastructure.Members;
 
 namespace DhanJagrati.Api.Endpoints;
 
@@ -43,7 +43,7 @@ public static class AccountEndpoints
             await repo.GetAsync(http.Session().BranchId, id, ct) is { } v ? Results.Ok(v) : Results.NotFound());
         acc.MapGet("/vouchers/navigate", async (Navigate direction, string? from, HttpContext http, VoucherRepository repo, CancellationToken ct) =>
             await repo.NavigateAsync(http.Session().BranchId, direction, from, ct) is { } id ? Results.Ok(new { id }) : Results.NotFound());
-        acc.MapPost("/vouchers", async (VoucherInput input, HttpContext http, VoucherRepository repo, BusinessClock clock, CancellationToken ct) =>
+        acc.MapPost("/vouchers", async (VoucherInput input, HttpContext http, VoucherRepository repo, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             var id = await repo.CreateAsync(s.BranchId, s.UserId, input, s.BusinessDate, clock.Today, ct);

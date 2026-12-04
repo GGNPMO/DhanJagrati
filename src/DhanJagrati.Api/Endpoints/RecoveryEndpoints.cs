@@ -1,7 +1,7 @@
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Data.Admin;
-using DhanJagrati.Data.Recovery;
-using DhanJagrati.Data.Savings;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Infrastructure.Admin;
+using DhanJagrati.Infrastructure.Recovery;
+using DhanJagrati.Infrastructure.Savings;
 
 namespace DhanJagrati.Api.Endpoints;
 
@@ -31,7 +31,7 @@ public static class RecoveryEndpoints
         rec.MapGet("", (int loanId, HttpContext http, RecoveryService service, CancellationToken ct) =>
             service.HistoryAsync(http.Session().BranchId, loanId, ct));
 
-        rec.MapPost("", async (RecoveryInput input, HttpContext http, RecoveryService service, BusinessClock clock, CancellationToken ct) =>
+        rec.MapPost("", async (RecoveryInput input, HttpContext http, RecoveryService service, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             return Results.Ok(await service.PostAsync(s.BranchId, s.UserId, input, s.BusinessDate, clock.Today, ct));
@@ -51,7 +51,7 @@ public static class RecoveryEndpoints
             return service.BulkDueAsync(s.BranchId, employeeCode, groupId, from ?? s.BusinessDate.AddDays(-30), to ?? s.BusinessDate, ct);
         });
 
-        rec.MapPost("/bulk", async (BulkRecoveryInput input, HttpContext http, RecoveryService service, BusinessClock clock, CancellationToken ct) =>
+        rec.MapPost("/bulk", async (BulkRecoveryInput input, HttpContext http, RecoveryService service, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             return Results.Ok(await service.BulkPostAsync(s.BranchId, s.UserId, input, s.BusinessDate, clock.Today, ct));
@@ -66,13 +66,13 @@ public static class RecoveryEndpoints
             return await service.QuoteAsync(s.BranchId, loanId, loanNo, date ?? s.BusinessDate, ct) is { } q ? Results.Ok(q) : Results.NotFound();
         });
 
-        set.MapPost("/close", async (SettlementInput input, HttpContext http, SettlementService service, BusinessClock clock, CancellationToken ct) =>
+        set.MapPost("/close", async (SettlementInput input, HttpContext http, SettlementService service, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             return Results.Ok(await service.CloseAsync(s.BranchId, s.UserId, input, s.BusinessDate, clock.Today, ct));
         }).AddEndpointFilter(new RoleFilter(ManagerRoles));
 
-        set.MapPost("/reopen", async (ReopenRequest body, HttpContext http, SettlementService service, BusinessClock clock, CancellationToken ct) =>
+        set.MapPost("/reopen", async (ReopenRequest body, HttpContext http, SettlementService service, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             return Results.Ok(await service.ReopenAsync(s.BranchId, s.UserId, body.LoanId, body.Date ?? s.BusinessDate, body.Remarks, clock.Today, ct));
@@ -100,7 +100,7 @@ public static class RecoveryEndpoints
             return Results.Created($"/api/savings/accounts/{id}", new { id });
         }).AddEndpointFilter(new RoleFilter(CollectRoles));
 
-        sav.MapPost("/accounts/{id:int}/transactions", async (int id, SavingTxnInput input, HttpContext http, SavingRepository repo, BusinessClock clock, CancellationToken ct) =>
+        sav.MapPost("/accounts/{id:int}/transactions", async (int id, SavingTxnInput input, HttpContext http, SavingRepository repo, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             return Results.Ok(await repo.TransactAsync(s.BranchId, s.UserId, id, input, s.BusinessDate, clock.Today, ct));

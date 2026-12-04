@@ -2,9 +2,29 @@
 
 Web replacement for the legacy desktop application (screens in `screen shot/`): **Master, Employee, Loan, Account and Help** sections, plus an optional Saving module.
 
-- **API:** .NET 10 minimal API + Dapper (`src/DhanJagrati.Api`, `src/DhanJagrati.Data`, `src/DhanJagrati.Core`)
+- **API:** .NET 10 minimal API + Dapper, organised as Clean Architecture (see below)
 - **UI:** React 19 + TypeScript, Vite, Mantine 9, TanStack Query, React Hook Form + Zod (`src/DhanJagrati.Web`)
 - **Database:** SQL Server 2017+ (`scheema/dhanjagrati.sql` + patches in `scheema/dhanjagrati_patches/`)
+
+
+## Backend architecture (Clean Architecture)
+
+Dependencies point inwards only: `Api -> Application -> Domain`, `Infrastructure -> Application`.
+
+| Project | Contains | Depends on |
+|---|---|---|
+| `src/DhanJagrati.Domain` | Business rules with no I/O: EMI calculation and schedule, recovery maths, member rules (age, KYC documents, Aadhaar/PAN formats), `DomainException` | nothing |
+| `src/DhanJagrati.Application` | Use cases per module (e.g. `Members/MemberService`), request/response models, validation, and the **ports** the use cases need: `IMemberRepository`, `IClock`, `IUserContext`, `IFileStore` | Domain |
+| `src/DhanJagrati.Infrastructure` | Adapters for the ports: SQL Server/Dapper repositories, file store, business clock; `AddInfrastructure(...)` | Application |
+| `src/DhanJagrati.Api` | HTTP only: endpoints, cookie session, role filters, error mapping, hardening, `HttpUserContext`; composition root (`Program.cs`) | Application, Infrastructure (wiring only) |
+
+Rules for new code:
+- Endpoints call an Application service, never a repository or SQL.
+- Validation and business decisions live in Application/Domain; repositories only read and write.
+- Anything external (database, disk, time, current user) is reached through an interface in `Application/Abstractions` or the module's repository interface.
+- Tests: `tests/DhanJagrati.Domain.Tests` (pure rules), `tests/DhanJagrati.Application.Tests` (use cases with in-memory fakes, no database), `tests/DhanJagrati.Api.Tests` (end-to-end against SQL Server when `DJ_TEST_SQL` is set).
+
+Migration status: **Members** follows this structure. Loans, Recovery, Accounts, Employees, Savings, Masters, Admin and Security still have their rules inside Infrastructure classes that the endpoints call directly; they are being moved module by module.
 
 ## Status
 

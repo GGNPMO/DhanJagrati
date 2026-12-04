@@ -1,7 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Data.Security;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Infrastructure.Security;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit.Abstractions;

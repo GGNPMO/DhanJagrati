@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds a release package of Dhan Jagrati: API, web UI and database scripts.
 .EXAMPLE
@@ -29,7 +29,8 @@ if (Test-Path $Output) { Remove-Item $Output -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 
 Write-Host '==> Unit tests'
-Invoke-Native 'Unit tests' { dotnet test (Join-Path $root 'tests\DhanJagrati.Core.Tests') --configuration Release }
+Invoke-Native 'Unit tests' { dotnet test (Join-Path $root 'tests\DhanJagrati.Domain.Tests') --configuration Release }
+Invoke-Native 'Application tests' { dotnet test (Join-Path $root 'tests\DhanJagrati.Application.Tests') --configuration Release }
 
 Write-Host '==> Publishing API'
 Invoke-Native 'API publish' { dotnet publish (Join-Path $root 'src\DhanJagrati.Api\DhanJagrati.Api.csproj') --configuration Release --output (Join-Path $Output 'api') }

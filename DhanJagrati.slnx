@@ -1,11 +1,13 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/DhanJagrati.Api/DhanJagrati.Api.csproj" />
-    <Project Path="src/DhanJagrati.Core/DhanJagrati.Core.csproj" />
-    <Project Path="src/DhanJagrati.Data/DhanJagrati.Data.csproj" />
+    <Project Path="src/DhanJagrati.Application/DhanJagrati.Application.csproj" />
+    <Project Path="src/DhanJagrati.Domain/DhanJagrati.Domain.csproj" />
+    <Project Path="src/DhanJagrati.Infrastructure/DhanJagrati.Infrastructure.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/DhanJagrati.Api.Tests/DhanJagrati.Api.Tests.csproj" />
-    <Project Path="tests/DhanJagrati.Core.Tests/DhanJagrati.Core.Tests.csproj" />
+    <Project Path="tests/DhanJagrati.Application.Tests/DhanJagrati.Application.Tests.csproj" />
+    <Project Path="tests/DhanJagrati.Domain.Tests/DhanJagrati.Domain.Tests.csproj" />
   </Folder>
 </Solution>

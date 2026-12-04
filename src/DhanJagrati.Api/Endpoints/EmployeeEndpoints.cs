@@ -1,6 +1,6 @@
-using DhanJagrati.Api.Infrastructure;
-using DhanJagrati.Data.Employees;
-using DhanJagrati.Data.Members;
+using DhanJagrati.Api.Hosting;
+using DhanJagrati.Infrastructure.Employees;
+using DhanJagrati.Infrastructure.Members;
 
 namespace DhanJagrati.Api.Endpoints;
 
@@ -30,7 +30,7 @@ public static class EmployeeEndpoints
 
         g.MapGet("/{id:int}/parent-chain", (int id, EmployeeRepository repo, CancellationToken ct) => repo.GetParentChainAsync(id, ct));
 
-        g.MapPost("", async (EmployeeInput input, HttpContext http, EmployeeRepository repo, BusinessClock clock, CancellationToken ct) =>
+        g.MapPost("", async (EmployeeInput input, HttpContext http, EmployeeRepository repo, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             input.JoiningDate ??= s.BusinessDate;
@@ -38,7 +38,7 @@ public static class EmployeeEndpoints
             return Results.Created($"/api/employees/{id}", new { id });
         }).AddEndpointFilter(new RoleFilter(EditRoles));
 
-        g.MapPut("/{id:int}", async (int id, EmployeeInput input, HttpContext http, EmployeeRepository repo, BusinessClock clock, CancellationToken ct) =>
+        g.MapPut("/{id:int}", async (int id, EmployeeInput input, HttpContext http, EmployeeRepository repo, IClock clock, CancellationToken ct) =>
         {
             var s = http.Session();
             return await repo.UpdateAsync(s.BranchId, s.UserId, id, input, clock.Today, ct) ? Results.NoContent() : Results.NotFound();
@@ -57,7 +57,7 @@ public static class EmployeeEndpoints
             return repo.GetDayAsync(s.BranchId, date ?? s.BusinessDate, ct);
         });
 
-        attendance.MapPut("", async (AttendanceSaveRequest body, HttpContext http, AttendanceRepository repo, BusinessClock clock, CancellationToken ct) =>
+        attendance.MapPut("", async (AttendanceSaveRequest body, HttpContext http, AttendanceRepository repo, IClock clock, CancellationToken ct) =>
         {
             if (body.Date > clock.Today)
                 return Results.ValidationProblem(new Dictionary<string, string[]> { ["date"] = ["Cannot mark attendance for a future date."] });
