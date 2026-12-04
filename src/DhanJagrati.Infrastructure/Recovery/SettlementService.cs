@@ -43,13 +43,14 @@ public sealed class SettlementInput
 /// LOAN MASTER > Loan Settlement. Close = pre-closure: remaining principal + interest due till date
 /// + late fee + pre-close charges; interest of future EMIs is waived. Re-open reverses it exactly.
 /// </summary>
-public sealed class SettlementService(IDbConnectionFactory db)
+public sealed class SettlementService(DbSession db)
 {
     private static readonly string[] Modes = ["CASH", "CHEQUE", "NEFT", "RTGS", "IMPS", "UPI", "SAVING"];
 
     public async Task<SettlementView?> QuoteAsync(int branchId, int? loanId, string? loanNo, DateOnly date, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var position = await LoanPosition.LoadAsync(c, null, branchId, loanId, loanNo, forUpdate: false, ct);
         if (position is null) return null;
         var (loan, schedule) = position.Value;
@@ -75,7 +76,7 @@ public sealed class SettlementService(IDbConnectionFactory db)
             SELECT TOP (1) s.SettlementId, s.ActionType, s.ActionDate, s.NetCloseAmount, v.VoucherNo, s.Remarks
             FROM loan.LoanSettlement s LEFT JOIN acc.Voucher v ON v.VoucherId = s.VoucherId
             WHERE s.LoanId = @loanId ORDER BY s.SettlementId DESC
-            """, new { loanId }, tx, cancellationToken: ct));
+            """, new { loanId }, transaction: tx, cancellationToken: ct));
 
     public async Task<LastSettlement> CloseAsync(int branchId, int userId, SettlementInput input, DateOnly businessDate, DateOnly today, CancellationToken ct)
     {
@@ -94,8 +95,10 @@ public sealed class SettlementService(IDbConnectionFactory db)
         v.MaxLength(input.Remarks, 300, "remarks");
         v.ThrowIfAny();
 
-        await using var c = await db.OpenAsync(ct);
-        await using var tx = c.BeginTransaction();
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var position = await LoanPosition.LoadAsync(c, tx, branchId, input.LoanId, null, forUpdate: true, ct)
                        ?? throw new DomainException("Loan not found in this branch.", 404);
         var (loan, schedule) = position;
@@ -123,7 +126,7 @@ public sealed class SettlementService(IDbConnectionFactory db)
                 SELECT a.AccountId, p.DepositLedgerId FROM sav.SavingAccount a JOIN sav.SavingProduct p ON p.ProductId = a.ProductId
                 JOIN loan.LoanApplication l ON l.MemberId = a.MemberId
                 WHERE a.AccountNo = @accountNo AND a.BranchId = @branchId AND l.LoanId = @LoanId
-                """, new { accountNo, branchId, loan.LoanId }, tx, cancellationToken: ct))
+                """, new { accountNo, branchId, loan.LoanId }, transaction: tx, cancellationToken: ct))
                 ?? throw new ValidationFailedException(new Dictionary<string, string[]> { ["savingAccountNo"] = ["Saving account of this member not found in the branch."] });
             savingAccountId = account.AccountId;
             receiptLedger = account.DepositLedgerId;
@@ -144,7 +147,7 @@ public sealed class SettlementService(IDbConnectionFactory db)
         {
             loan.LoanId, date, quote.PrincipalReceived, quote.InterestReceived, quote.BalancePrincipal, quote.InterestDueTillDate, lateFee,
             quote.BalanceInstallmentAmount, quote.AmountToBeReceived, charges, net, input.PaymentMode, input.Remarks, userId
-        }, tx, cancellationToken: ct));
+        }, transaction: tx, cancellationToken: ct));
 
         var narration = $"LOAN PRE-CLOSED {loan.LoanNo} - {loan.MemberName}";
         var (voucherId, _) = await Posting.PostAsync(c, tx, new VoucherHeader
@@ -186,31 +189,33 @@ public sealed class SettlementService(IDbConnectionFactory db)
         await c.ExecuteAsync(new CommandDefinition("""
             INSERT loan.LoanSettlementLine (SettlementId, InstallmentNo, PrincipalPaid, InterestPaid, PreviousStatus)
             VALUES (@settlementId, @InstallmentNo, @PrincipalPaid, @InterestPaid, @PreviousStatus)
-            """, lines, tx, cancellationToken: ct));
+            """, lines, transaction: tx, cancellationToken: ct));
         await c.ExecuteAsync(new CommandDefinition("""
             UPDATE loan.EmiSchedule
             SET PrincipalPaid = PrincipalPaid + @PrincipalPaid, InterestPaid = InterestPaid + @InterestPaid, LastPaidDate = @date,
                 Status = CASE WHEN InterestPaid + @InterestPaid >= InterestAmount THEN 'PAID' ELSE 'WAIVED' END
             WHERE LoanId = @loanId AND InstallmentNo = @InstallmentNo
-            """, lines.Select(l => new { loanId = loan.LoanId, l.InstallmentNo, l.PrincipalPaid, l.InterestPaid, date }), tx, cancellationToken: ct));
+            """, lines.Select(l => new { loanId = loan.LoanId, l.InstallmentNo, l.PrincipalPaid, l.InterestPaid, date }), transaction: tx, cancellationToken: ct));
 
         await c.ExecuteAsync(new CommandDefinition("""
             UPDATE loan.LoanSettlement SET VoucherId = @voucherId, SavingTxnId = @savingTxnId WHERE SettlementId = @settlementId;
             UPDATE loan.LoanApplication SET Status = 'CLOSED', ClosedOn = @date, ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @userId WHERE LoanId = @LoanId;
             INSERT loan.LoanStatusHistory (LoanId, ActionType, FromStatus, ToStatus, ActionDate, Remarks, ActionBy)
             VALUES (@LoanId, 'CLOSE', 'APPROVED', 'CLOSED', @date, @remarks, @userId);
-            """, new { voucherId, savingTxnId, settlementId, loan.LoanId, date, userId, remarks = input.Remarks ?? "Pre-closed by settlement" }, tx, cancellationToken: ct));
+            """, new { voucherId, savingTxnId, settlementId, loan.LoanId, date, userId, remarks = input.Remarks ?? "Pre-closed by settlement" }, transaction: tx, cancellationToken: ct));
 
         var result = await LastAsync(c, tx, loan.LoanId, ct);
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return result!;
     }
 
     public async Task<LastSettlement> ReopenAsync(int branchId, int userId, int loanId, DateOnly date, string? remarks, DateOnly today, CancellationToken ct)
     {
         if (date > today) throw new ValidationFailedException(new Dictionary<string, string[]> { ["date"] = ["Cannot be in the future."] });
-        await using var c = await db.OpenAsync(ct);
-        await using var tx = c.BeginTransaction();
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var position = await LoanPosition.LoadAsync(c, tx, branchId, loanId, null, forUpdate: true, ct)
                        ?? throw new DomainException("Loan not found in this branch.", 404);
         var loan = position.Loan;
@@ -219,7 +224,7 @@ public sealed class SettlementService(IDbConnectionFactory db)
         var last = await c.QuerySingleOrDefaultAsync<SettlementRow>(new CommandDefinition("""
             SELECT TOP (1) SettlementId, ActionType, VoucherId, SavingTxnId, NetCloseAmount
             FROM loan.LoanSettlement WITH (UPDLOCK) WHERE LoanId = @loanId ORDER BY SettlementId DESC
-            """, new { loanId }, tx, cancellationToken: ct));
+            """, new { loanId }, transaction: tx, cancellationToken: ct));
         if (last is null || last.ActionType != "CLOSE")
             throw new DomainException("This loan was closed by full repayment, not by settlement. Reverse its last receipt instead.", 409);
 
@@ -229,16 +234,16 @@ public sealed class SettlementService(IDbConnectionFactory db)
             UPDATE s SET PrincipalPaid = s.PrincipalPaid - l.PrincipalPaid, InterestPaid = s.InterestPaid - l.InterestPaid, Status = l.PreviousStatus
             FROM loan.EmiSchedule s JOIN loan.LoanSettlementLine l ON l.InstallmentNo = s.InstallmentNo
             WHERE s.LoanId = @loanId AND l.SettlementId = @SettlementId
-            """, new { loanId, last.SettlementId }, tx, cancellationToken: ct));
+            """, new { loanId, last.SettlementId }, transaction: tx, cancellationToken: ct));
 
         if (last.SavingTxnId is { } savingTxnId)
         {
             var accountId = await c.ExecuteScalarAsync<int>(new CommandDefinition(
-                "SELECT AccountId FROM sav.SavingTransaction WHERE TxnId = @savingTxnId", new { savingTxnId }, tx, cancellationToken: ct));
+                "SELECT AccountId FROM sav.SavingTransaction WHERE TxnId = @savingTxnId", new { savingTxnId }, transaction: tx, cancellationToken: ct));
             await SavingRepository.PostTxnAsync(c, tx, accountId, branchId, date, 'C', last.NetCloseAmount, "REVERSAL", "SYSTEM", null,
                 $"SETTLEMENT REVERSED {loan.LoanNo}", "SETTLEMENT", last.SettlementId, null, userId, ct);
             await c.ExecuteAsync(new CommandDefinition("UPDATE sav.SavingTransaction SET IsReversed = 1 WHERE TxnId = @savingTxnId",
-                new { savingTxnId }, tx, cancellationToken: ct));
+                new { savingTxnId }, transaction: tx, cancellationToken: ct));
         }
 
         await c.ExecuteAsync(new CommandDefinition("""
@@ -246,10 +251,10 @@ public sealed class SettlementService(IDbConnectionFactory db)
             UPDATE loan.LoanApplication SET Status = 'APPROVED', ClosedOn = NULL, ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @userId WHERE LoanId = @loanId;
             INSERT loan.LoanStatusHistory (LoanId, ActionType, FromStatus, ToStatus, ActionDate, Remarks, ActionBy)
             VALUES (@loanId, 'REOPEN', 'CLOSED', 'APPROVED', @date, @remarks, @userId);
-            """, new { loanId, date, userId, remarks = Text.Clean(remarks) ?? "Settlement reversed" }, tx, cancellationToken: ct));
+            """, new { loanId, date, userId, remarks = Text.Clean(remarks) ?? "Settlement reversed" }, transaction: tx, cancellationToken: ct));
 
         var result = await LastAsync(c, tx, loanId, ct);
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return result!;
     }
 

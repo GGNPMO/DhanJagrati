@@ -43,7 +43,7 @@ public static class Posting
     {
         var closed = await c.ExecuteScalarAsync<int>(new CommandDefinition(
             "SELECT COUNT(*) FROM sec.DayClosing WHERE BranchId = @branchId AND BusinessDate = @date",
-            new { branchId, date }, tx, cancellationToken: ct));
+            new { branchId, date }, transaction: tx, cancellationToken: ct));
         if (closed > 0)
             throw new DomainException($"{date:dd-MMM-yyyy} is closed for this branch; no entries can be posted.", 409);
     }
@@ -78,13 +78,13 @@ public static class Posting
         {
             voucherNo, header.Date, header.BranchId, header.VoucherType, header.PaymentMode, header.ChequeNo, header.ChequeDate,
             header.PayeeName, header.Narration, amount, header.SourceModule, header.SourceId, header.UserId
-        }, tx, cancellationToken: ct));
+        }, transaction: tx, cancellationToken: ct));
 
         await c.ExecuteAsync(new CommandDefinition("""
             INSERT acc.VoucherLine (VoucherId, LineNumber, BranchId, LedgerId, Debit, Credit, Narration)
             VALUES (@voucherId, @LineNumber, @BranchId, @LedgerId, @Debit, @Credit, @Narration)
             """, posted.Select((l, i) => new { voucherId, LineNumber = (short)(i + 1), l.BranchId, l.LedgerId, l.Debit, l.Credit, l.Narration }),
-            tx, cancellationToken: ct));
+            transaction: tx, cancellationToken: ct));
 
         return (voucherId, voucherNo);
     }
@@ -93,12 +93,12 @@ public static class Posting
     {
         var info = await c.QuerySingleOrDefaultAsync<VoucherInfo>(new CommandDefinition(
             "SELECT BranchId, VoucherDate FROM acc.Voucher WHERE VoucherId = @voucherId AND IsCancelled = 0",
-            new { voucherId }, tx, cancellationToken: ct));
+            new { voucherId }, transaction: tx, cancellationToken: ct));
         if (info is null) return;
         await EnsureDayOpenAsync(c, tx, info.BranchId, info.VoucherDate, ct);
         await c.ExecuteAsync(new CommandDefinition("""
             UPDATE acc.Voucher SET IsCancelled = 1, CancelledAt = SYSUTCDATETIME(), CancelledBy = @userId WHERE VoucherId = @voucherId
-            """, new { voucherId, userId }, tx, cancellationToken: ct));
+            """, new { voucherId, userId }, transaction: tx, cancellationToken: ct));
     }
 
     private sealed class VoucherInfo
@@ -108,14 +108,15 @@ public static class Posting
     }
 
     /// <summary>Active cash and bank ledgers (disbursement / receipt accounts).</summary>
-    public static async Task<IReadOnlyList<CashBankLedger>> CashBankLedgersAsync(IDbConnectionFactory db, CancellationToken ct)
+    public static async Task<IReadOnlyList<CashBankLedger>> CashBankLedgersAsync(DbSession db, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<CashBankLedger>(new CommandDefinition("""
             SELECT LedgerId, LedgerName, CashBankType FROM acc.Ledger
             WHERE IsGroup = 0 AND IsActive = 1 AND CashBankType IN ('C', 'B')
             ORDER BY CashBankType DESC, LedgerName
-            """, cancellationToken: ct))).AsList();
+            """, transaction: tx, cancellationToken: ct))).AsList();
     }
 }
 

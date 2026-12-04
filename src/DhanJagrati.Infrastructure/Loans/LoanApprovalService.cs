@@ -33,14 +33,15 @@ public sealed record ApprovalResult(int LoanId, string? LoanNo, bool Success, st
 ///   Dis-approve : APPROVED -> PENDING,  only before any recovery; schedule removed, voucher cancelled.
 ///   Reject      : PENDING  -> REJECTED.
 /// </summary>
-public sealed class LoanApprovalService(IDbConnectionFactory db)
+public sealed class LoanApprovalService(DbSession db)
 {
     public async Task<IReadOnlyList<ApprovalListItem>> ListAsync(int branchId, DateOnly from, DateOnly to, string status, string? loanNo, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<ApprovalListItem>(new CommandDefinition("loan.usp_LoanApprovalList",
             new { BranchId = branchId, FromDate = from, ToDate = to, Status = status, LoanNo = Text.Clean(loanNo, upper: true) },
-            commandType: System.Data.CommandType.StoredProcedure, cancellationToken: ct))).AsList();
+            commandType: System.Data.CommandType.StoredProcedure, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public Task<IReadOnlyList<ApprovalResult>> ApproveAsync(int branchId, int userId, IReadOnlyList<int> ids, DateOnly date, CancellationToken ct) =>
@@ -56,19 +57,21 @@ public sealed class LoanApprovalService(IDbConnectionFactory db)
         IReadOnlyList<int> ids, Func<SqlConnection, System.Data.IDbTransaction, int, Task<ApprovalResult>> action, CancellationToken ct)
     {
         var results = new List<ApprovalResult>();
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         foreach (var id in ids.Distinct())
         {
-            await using var tx = c.BeginTransaction();
+            await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
             try
             {
                 var result = await action(c, tx, id);
-                if (result.Success) await tx.CommitAsync(ct); else await tx.RollbackAsync(ct);
+                if (result.Success) await scope.CommitAsync(ct); else await scope.RollbackAsync(ct);
                 results.Add(result);
             }
             catch (DomainException ex)
             {
-                await tx.RollbackAsync(ct);
+                await scope.RollbackAsync(ct);
                 results.Add(new ApprovalResult(id, null, false, ex.Message));
             }
         }
@@ -109,7 +112,7 @@ public sealed class LoanApprovalService(IDbConnectionFactory db)
             JOIN loan.Member m ON m.MemberId = l.MemberId
             JOIN mst.LoanPlan p ON p.PlanId = l.PlanId
             WHERE l.LoanId = @id AND l.BranchId = @branchId
-            """, new { id, branchId }, tx, cancellationToken: ct));
+            """, new { id, branchId }, transaction: tx, cancellationToken: ct));
 
     private static async Task<ApprovalResult> ApproveOneAsync(SqlConnection c, System.Data.IDbTransaction tx, int branchId, int userId, int id, DateOnly date, CancellationToken ct)
     {
@@ -126,7 +129,7 @@ public sealed class LoanApprovalService(IDbConnectionFactory db)
             INSERT loan.EmiSchedule (LoanId, InstallmentNo, DueDate, EmiAmount, PrincipalAmount, InterestAmount)
             VALUES (@id, @InstallmentNo, @DueDate, @EmiAmount, @PrincipalAmount, @InterestAmount)
             """, schedule.Select(s => new { id, InstallmentNo = (short)s.InstallmentNo, s.DueDate, s.EmiAmount, s.PrincipalAmount, s.InterestAmount }),
-            tx, cancellationToken: ct));
+            transaction: tx, cancellationToken: ct));
 
         // Disbursement voucher: Dr loan portfolio; Cr cash/bank (net) and each deduction
         var map = await Posting.MappedLedgersAsync(c, tx, ct);
@@ -162,7 +165,7 @@ public sealed class LoanApprovalService(IDbConnectionFactory db)
             WHERE LoanId = @id;
             INSERT loan.LoanStatusHistory (LoanId, ActionType, FromStatus, ToStatus, ActionDate, Remarks, ActionBy)
             VALUES (@id, 'APPROVE', 'PENDING', 'APPROVED', @date, @remarks, @userId);
-            """, new { id, date, userId, voucherId, remarks = $"Voucher {voucherNo}" }, tx, cancellationToken: ct));
+            """, new { id, date, userId, voucherId, remarks = $"Voucher {voucherNo}" }, transaction: tx, cancellationToken: ct));
 
         return new ApprovalResult(id, loan.LoanNo, true, $"Approved; voucher {voucherNo}.");
     }
@@ -183,7 +186,7 @@ public sealed class LoanApprovalService(IDbConnectionFactory db)
             WHERE LoanId = @id;
             INSERT loan.LoanStatusHistory (LoanId, ActionType, FromStatus, ToStatus, ActionDate, Remarks, ActionBy)
             VALUES (@id, 'DISAPPROVE', 'APPROVED', 'PENDING', @date, @remarks, @userId);
-            """, new { id, date, userId, remarks = Text.Clean(remarks) }, tx, cancellationToken: ct));
+            """, new { id, date, userId, remarks = Text.Clean(remarks) }, transaction: tx, cancellationToken: ct));
         return new ApprovalResult(id, loan.LoanNo, true, "Dis-approved; disbursement voucher cancelled.");
     }
 
@@ -196,7 +199,7 @@ public sealed class LoanApprovalService(IDbConnectionFactory db)
             UPDATE loan.LoanApplication SET Status = 'REJECTED', ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @userId WHERE LoanId = @id;
             INSERT loan.LoanStatusHistory (LoanId, ActionType, FromStatus, ToStatus, ActionDate, Remarks, ActionBy)
             VALUES (@id, 'REJECT', 'PENDING', 'REJECTED', @date, @remarks, @userId);
-            """, new { id, date, userId, remarks = Text.Clean(remarks) }, tx, cancellationToken: ct));
+            """, new { id, date, userId, remarks = Text.Clean(remarks) }, transaction: tx, cancellationToken: ct));
         return new ApprovalResult(id, loan.LoanNo, true, "Rejected.");
     }
 }

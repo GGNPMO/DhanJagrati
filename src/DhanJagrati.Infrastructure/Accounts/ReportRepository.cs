@@ -84,14 +84,15 @@ public sealed class LedgerStatementLine
 public sealed record LedgerStatement(decimal OpeningNet, IReadOnlyList<LedgerStatementLine> Lines);
 
 /// <summary>ACCOUNT reports, backed by the acc.usp_* procedures of the bootstrap schema.</summary>
-public sealed class ReportRepository(IDbConnectionFactory db)
+public sealed class ReportRepository(DbSession db)
 {
     public async Task<CashBook> CashBookAsync(int branchId, DateOnly from, DateOnly to, int? cashLedgerId, int? groupLedgerId, string mode, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         using var multi = await c.QueryMultipleAsync(new CommandDefinition("acc.usp_CashBook",
             new { BranchId = branchId, FromDate = from, ToDate = to, CashLedgerId = cashLedgerId, GroupLedgerId = groupLedgerId, Mode = mode },
-            commandType: CommandType.StoredProcedure, cancellationToken: ct));
+            commandType: CommandType.StoredProcedure, transaction: tx, cancellationToken: ct));
         var totals = await multi.ReadSingleAsync<CashBookTotals>();
         if (mode == "SUMMARY")
             return new CashBook(totals, (await multi.ReadAsync<CashBookSummaryRow>()).AsList(), []);
@@ -100,9 +101,10 @@ public sealed class ReportRepository(IDbConnectionFactory db)
 
     public async Task<IReadOnlyList<TrialBalanceRow>> TrialBalanceAsync(int? branchId, DateOnly from, DateOnly to, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var rows = (await c.QueryAsync<TrialBalanceRow>(new CommandDefinition("acc.usp_TrialBalance",
-            new { BranchId = branchId, FromDate = from, ToDate = to }, commandType: CommandType.StoredProcedure, cancellationToken: ct))).AsList();
+            new { BranchId = branchId, FromDate = from, ToDate = to }, commandType: CommandType.StoredProcedure, transaction: tx, cancellationToken: ct))).AsList();
         var groups = await GroupNamesAsync(c, ct);
         foreach (var r in rows) r.GroupName = groups.GetValueOrDefault(r.LedgerId);
         return rows;
@@ -110,9 +112,10 @@ public sealed class ReportRepository(IDbConnectionFactory db)
 
     public async Task<ProfitLoss> ProfitLossAsync(int? branchId, DateOnly from, DateOnly to, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         using var multi = await c.QueryMultipleAsync(new CommandDefinition("acc.usp_ProfitAndLoss",
-            new { BranchId = branchId, FromDate = from, ToDate = to }, commandType: CommandType.StoredProcedure, cancellationToken: ct));
+            new { BranchId = branchId, FromDate = from, ToDate = to }, commandType: CommandType.StoredProcedure, transaction: tx, cancellationToken: ct));
         var rows = (await multi.ReadAsync<StatementRow>()).AsList();
         var totals = await multi.ReadSingleAsync<ProfitLossTotals>();
         var groups = await GroupNamesAsync(c, ct);
@@ -122,9 +125,10 @@ public sealed class ReportRepository(IDbConnectionFactory db)
 
     public async Task<IReadOnlyList<StatementRow>> BalanceSheetAsync(int? branchId, DateOnly asOn, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var rows = (await c.QueryAsync<StatementRow>(new CommandDefinition("acc.usp_BalanceSheet",
-            new { BranchId = branchId, ToDate = asOn }, commandType: CommandType.StoredProcedure, cancellationToken: ct))).AsList();
+            new { BranchId = branchId, ToDate = asOn }, commandType: CommandType.StoredProcedure, transaction: tx, cancellationToken: ct))).AsList();
         var groups = await GroupNamesAsync(c, ct);
         foreach (var r in rows) r.GroupName = r.LedgerId is { } id ? groups.GetValueOrDefault(id) : "PROFIT & LOSS";
         return rows;
@@ -132,9 +136,10 @@ public sealed class ReportRepository(IDbConnectionFactory db)
 
     public async Task<LedgerStatement> LedgerStatementAsync(int? branchId, int ledgerId, DateOnly from, DateOnly to, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         using var multi = await c.QueryMultipleAsync(new CommandDefinition("acc.usp_LedgerStatement",
-            new { BranchId = branchId, LedgerId = ledgerId, FromDate = from, ToDate = to }, commandType: CommandType.StoredProcedure, cancellationToken: ct));
+            new { BranchId = branchId, LedgerId = ledgerId, FromDate = from, ToDate = to }, commandType: CommandType.StoredProcedure, transaction: tx, cancellationToken: ct));
         var opening = await multi.ReadSingleAsync<decimal>();
         return new LedgerStatement(opening, (await multi.ReadAsync<LedgerStatementLine>()).AsList());
     }
@@ -149,8 +154,9 @@ public sealed class ReportRepository(IDbConnectionFactory db)
     public async Task<bool> CanAccessBranchAsync(int userId, int? branchId, bool isAdmin, CancellationToken ct)
     {
         if (branchId is null) return isAdmin;
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return await c.ExecuteScalarAsync<int>(new CommandDefinition(
-            "SELECT COUNT(*) FROM sec.UserBranch WHERE UserId = @userId AND BranchId = @branchId", new { userId, branchId }, cancellationToken: ct)) > 0;
+            "SELECT COUNT(*) FROM sec.UserBranch WHERE UserId = @userId AND BranchId = @branchId", new { userId, branchId }, transaction: tx, cancellationToken: ct)) > 0;
     }
 }

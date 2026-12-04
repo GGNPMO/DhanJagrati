@@ -158,14 +158,15 @@ public sealed class ScheduleRow
     public string Status { get; init; } = "";
 }
 
-public sealed class LoanRepository(IDbConnectionFactory db, LoanTermsService terms)
+public sealed class LoanRepository(DbSession db, LoanTermsService terms)
 {
     private static readonly string[] DisbursementModes = ["CASH", "CHEQUE", "NEFT", "RTGS", "IMPS"];
 
     public async Task<IReadOnlyList<LoanListItem>> SearchAsync(int branchId, string? search, string? status, CancellationToken ct)
     {
         var term = Text.Clean(search);
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<LoanListItem>(new CommandDefinition("""
             SELECT TOP (200) l.LoanId AS Id, l.LoanNo, l.ApplicationDate, m.MemberNo, m.MemberName, p.PlanCode,
                    l.LoanAmount, l.EmiAmount, e.EmployeeCode, l.Status
@@ -177,12 +178,13 @@ public sealed class LoanRepository(IDbConnectionFactory db, LoanTermsService ter
               AND (@status IS NULL OR l.Status = @status)
               AND (@term IS NULL OR l.LoanNo LIKE @like OR m.MemberNo LIKE @like OR m.MemberName LIKE @like OR m.FileNo LIKE @like)
             ORDER BY l.LoanId DESC
-            """, new { branchId, status = Text.Clean(status, upper: true), term, like = $"%{term}%" }, cancellationToken: ct))).AsList();
+            """, new { branchId, status = Text.Clean(status, upper: true), term, like = $"%{term}%" }, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<LoanDetail?> GetAsync(int branchId, int id, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         using var multi = await c.QueryMultipleAsync(new CommandDefinition("""
             SELECT l.LoanId AS Id, l.LoanNo, l.ApplicationDate, l.BranchId, b.BranchName, l.Status,
                    m.MemberNo, m.MemberName, m.GuardianName, m.FileNo, m.Gender, m.AddressLine AS MemberAddress,
@@ -210,7 +212,7 @@ public sealed class LoanRepository(IDbConnectionFactory db, LoanTermsService ter
 
             SELECT DepositAccountNo, DepositAmount, MaturityDate, LienAmount
             FROM loan.LoanCollateralDeposit WHERE LoanId = @id ORDER BY CollateralId;
-            """, new { id, branchId }, cancellationToken: ct));
+            """, new { id, branchId }, transaction: tx, cancellationToken: ct));
 
         var loan = await multi.ReadSingleOrDefaultAsync<LoanDetail>();
         if (loan is null) return null;
@@ -228,42 +230,46 @@ public sealed class LoanRepository(IDbConnectionFactory db, LoanTermsService ter
             Navigate.Next => "SELECT TOP (1) LoanId FROM loan.LoanApplication WHERE BranchId = @branchId AND LoanNo > @from ORDER BY LoanNo",
             _ => "SELECT TOP (1) LoanId FROM loan.LoanApplication WHERE BranchId = @branchId AND LoanNo < @from ORDER BY LoanNo DESC"
         };
-        await using var c = await db.OpenAsync(ct);
-        return await c.ExecuteScalarAsync<int?>(new CommandDefinition(sql, new { branchId, from = fromLoanNo ?? "" }, cancellationToken: ct));
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        return await c.ExecuteScalarAsync<int?>(new CommandDefinition(sql, new { branchId, from = fromLoanNo ?? "" }, transaction: tx, cancellationToken: ct));
     }
 
     public async Task<IReadOnlyList<ScheduleRow>> ScheduleAsync(int branchId, int id, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<ScheduleRow>(new CommandDefinition("""
             SELECT s.InstallmentNo, s.DueDate, s.EmiAmount, s.PrincipalAmount, s.InterestAmount, s.PrincipalPaid, s.InterestPaid, s.Status
             FROM loan.EmiSchedule s JOIN loan.LoanApplication l ON l.LoanId = s.LoanId
             WHERE s.LoanId = @id AND l.BranchId = @branchId
             ORDER BY s.InstallmentNo
-            """, new { id, branchId }, cancellationToken: ct))).AsList();
+            """, new { id, branchId }, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<int> CreateAsync(int branchId, int userId, LoanInput input, DateOnly businessDate, DateOnly today, CancellationToken ct)
     {
         Normalize(input);
         input.ApplicationDate ??= businessDate;
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var refs = await ValidateAsync(c, branchId, input, today, ct);
         var t = await ComputeTermsAsync(input, refs.Gender, ct);
 
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var loanNo = await SqlGuard.NextNumberAsync(c, tx, "LOAN", branchId, ct);
         var id = await c.ExecuteScalarAsync<int>(new CommandDefinition($"""
             INSERT loan.LoanApplication ({InsertColumns}, LoanNo, BranchId, CreatedBy)
             OUTPUT INSERTED.LoanId
             VALUES ({string.Join(", ", InsertColumns.Split(", ").Select(col => "@" + col))}, @LoanNo, @BranchId, @CreatedBy)
-            """, Parameters(input, refs, t, new { LoanNo = loanNo, BranchId = branchId, CreatedBy = userId }), tx, cancellationToken: ct));
+            """, Parameters(input, refs, t, new { LoanNo = loanNo, BranchId = branchId, CreatedBy = userId }), transaction: tx, cancellationToken: ct));
         await ReplaceChildrenAsync(c, tx, id, input, refs, ct);
         await c.ExecuteAsync(new CommandDefinition("""
             INSERT loan.LoanStatusHistory (LoanId, ActionType, FromStatus, ToStatus, ActionDate, ActionBy)
             VALUES (@id, 'CREATE', NULL, 'PENDING', @date, @userId)
-            """, new { id, date = input.ApplicationDate, userId }, tx, cancellationToken: ct));
-        await tx.CommitAsync(ct);
+            """, new { id, date = input.ApplicationDate, userId }, transaction: tx, cancellationToken: ct));
+        await scope.CommitAsync(ct);
         return id;
     }
 
@@ -271,9 +277,10 @@ public sealed class LoanRepository(IDbConnectionFactory db, LoanTermsService ter
     public async Task<bool> UpdateAsync(int branchId, int userId, int id, LoanInput input, DateOnly today, CancellationToken ct)
     {
         Normalize(input);
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var current = await c.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
-            "SELECT Status FROM loan.LoanApplication WHERE LoanId = @id AND BranchId = @branchId", new { id, branchId }, cancellationToken: ct));
+            "SELECT Status FROM loan.LoanApplication WHERE LoanId = @id AND BranchId = @branchId", new { id, branchId }, transaction: tx, cancellationToken: ct));
         if (current is null) return false;
         if (current != "PENDING") throw new DomainException($"Only pending applications can be changed (this loan is {current}).", 409);
         if (input.ApplicationDate is null) throw new ValidationFailedException(new Dictionary<string, string[]> { ["applicationDate"] = ["Required."] });
@@ -281,25 +288,28 @@ public sealed class LoanRepository(IDbConnectionFactory db, LoanTermsService ter
         var refs = await ValidateAsync(c, branchId, input, today, ct);
         var t = await ComputeTermsAsync(input, refs.Gender, ct);
 
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var set = string.Join(", ", InsertColumns.Split(", ").Select(col => $"{col} = @{col}"));
         var updated = await c.ExecuteAsync(new CommandDefinition($"""
             UPDATE loan.LoanApplication SET {set}, ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @ModifiedBy
             WHERE LoanId = @Id AND BranchId = @BranchId AND Status = 'PENDING'
-            """, Parameters(input, refs, t, new { Id = id, BranchId = branchId, ModifiedBy = userId }), tx, cancellationToken: ct));
+            """, Parameters(input, refs, t, new { Id = id, BranchId = branchId, ModifiedBy = userId }), transaction: tx, cancellationToken: ct));
         if (updated == 0) throw new DomainException("The application was approved or changed by someone else. Reload it.", 409);
         await ReplaceChildrenAsync(c, tx, id, input, refs, ct);
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return true;
     }
 
     public async Task<bool> DeleteAsync(int branchId, int id, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
-        await using var tx = c.BeginTransaction();
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var status = await c.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
             "SELECT Status FROM loan.LoanApplication WITH (UPDLOCK) WHERE LoanId = @id AND BranchId = @branchId",
-            new { id, branchId }, tx, cancellationToken: ct));
+            new { id, branchId }, transaction: tx, cancellationToken: ct));
         if (status is null) return false;
         if (status is not ("PENDING" or "REJECTED"))
             throw new DomainException("Approved loans cannot be deleted. Dis-approve it first if no EMI has been received.", 409);
@@ -308,8 +318,8 @@ public sealed class LoanRepository(IDbConnectionFactory db, LoanTermsService ter
             DELETE FROM loan.LoanCollateralDeposit WHERE LoanId = @id;
             DELETE FROM loan.LoanStatusHistory WHERE LoanId = @id;
             DELETE FROM loan.LoanApplication WHERE LoanId = @id;
-            """, new { id }, tx, cancellationToken: ct));
-        await tx.CommitAsync(ct);
+            """, new { id }, transaction: tx, cancellationToken: ct));
+        await scope.CommitAsync(ct);
         return true;
     }
 
@@ -392,20 +402,20 @@ public sealed class LoanRepository(IDbConnectionFactory db, LoanTermsService ter
     {
         await c.ExecuteAsync(new CommandDefinition(
             "DELETE FROM loan.LoanGuarantor WHERE LoanId = @loanId; DELETE FROM loan.LoanCollateralDeposit WHERE LoanId = @loanId;",
-            new { loanId }, tx, cancellationToken: ct));
+            new { loanId }, transaction: tx, cancellationToken: ct));
         if (input.Guarantors.Count > 0)
             await c.ExecuteAsync(new CommandDefinition("""
                 INSERT loan.LoanGuarantor (LoanId, MemberId, GuarantorName, GuardianName, AddressLine, MobileNo, RelationId, IdProofNo)
                 VALUES (@loanId, (SELECT MemberId FROM loan.Member WHERE MemberNo = @MemberNo), @GuarantorName, @GuardianName,
                         @AddressLine, @MobileNo, @RelationId, @IdProofNo)
                 """, input.Guarantors.Select(g => new { loanId, g.MemberNo, g.GuarantorName, g.GuardianName, g.AddressLine, g.MobileNo, g.RelationId, g.IdProofNo }),
-                tx, cancellationToken: ct));
+                transaction: tx, cancellationToken: ct));
         if (input.Collaterals.Count > 0)
             await c.ExecuteAsync(new CommandDefinition("""
                 INSERT loan.LoanCollateralDeposit (LoanId, DepositAccountNo, DepositAmount, MaturityDate, LienAmount)
                 VALUES (@loanId, @DepositAccountNo, @DepositAmount, @MaturityDate, @LienAmount)
                 """, input.Collaterals.Select(x => new { loanId, x.DepositAccountNo, x.DepositAmount, x.MaturityDate, x.LienAmount }),
-                tx, cancellationToken: ct));
+                transaction: tx, cancellationToken: ct));
     }
 
     private static void Normalize(LoanInput i)

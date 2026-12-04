@@ -10,7 +10,7 @@ namespace DhanJagrati.Infrastructure.Masters;
 /// Generic CRUD over <see cref="MasterRegistry"/>. Identifiers are taken from the definition only;
 /// all values are parameterised.
 /// </summary>
-public sealed class MasterRepository(IDbConnectionFactory db)
+public sealed class MasterRepository(DbSession db)
 {
     private const int MaxRows = 5000;
 
@@ -24,16 +24,18 @@ public sealed class MasterRepository(IDbConnectionFactory db)
         if (activeOnly && def.HasIsActive) sql.Append($" AND {def.Alias}.IsActive = 1");
         sql.Append($" ORDER BY {def.OrderBy}");
 
-        await using var c = await db.OpenAsync(ct);
-        return await c.QueryAsync(new CommandDefinition(sql.ToString(), p, cancellationToken: ct));
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        return await c.QueryAsync(new CommandDefinition(sql.ToString(), p, transaction: tx, cancellationToken: ct));
     }
 
     public async Task<dynamic?> GetAsync(MasterDefinition def, int branchId, int id, CancellationToken ct)
     {
         var sql = $"SELECT {def.Alias}.{def.IdColumn} AS Id, {def.SelectList} FROM {def.From} WHERE {def.Alias}.{def.IdColumn} = @id"
                   + (def.BranchScoped ? $" AND {def.Alias}.BranchId = @branchId" : "");
-        await using var c = await db.OpenAsync(ct);
-        return await c.QuerySingleOrDefaultAsync(new CommandDefinition(sql, new { id, branchId }, cancellationToken: ct));
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        return await c.QuerySingleOrDefaultAsync(new CommandDefinition(sql, new { id, branchId }, transaction: tx, cancellationToken: ct));
     }
 
     public async Task<int> InsertAsync(MasterDefinition def, int branchId, IReadOnlyDictionary<string, JsonElement> body, CancellationToken ct)
@@ -45,8 +47,9 @@ public sealed class MasterRepository(IDbConnectionFactory db)
         if (def.BranchScoped) { columns.Add("BranchId"); p.Add("BranchId", branchId); }
 
         var sql = $"INSERT {def.Table} ({string.Join(", ", columns)}) OUTPUT INSERTED.{def.IdColumn} VALUES ({string.Join(", ", columns.Select(c => "@" + c))})";
-        await using var c = await db.OpenAsync(ct);
-        return await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition(sql, p, cancellationToken: ct)));
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        return await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition(sql, p, transaction: tx, cancellationToken: ct)));
     }
 
     public async Task<bool> UpdateAsync(MasterDefinition def, int branchId, int id, IReadOnlyDictionary<string, JsonElement> body, CancellationToken ct)
@@ -59,17 +62,19 @@ public sealed class MasterRepository(IDbConnectionFactory db)
 
         var sql = $"UPDATE {def.Table} SET {string.Join(", ", def.Fields.Select(f => $"{f.Column} = @{f.Column}"))} WHERE {def.IdColumn} = @__id"
                   + (def.BranchScoped ? " AND BranchId = @__branchId" : "");
-        await using var c = await db.OpenAsync(ct);
-        return await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition(sql, p, cancellationToken: ct))) == 1;
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        return await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition(sql, p, transaction: tx, cancellationToken: ct))) == 1;
     }
 
     public async Task<bool> DeleteAsync(MasterDefinition def, int branchId, int id, CancellationToken ct)
     {
         var sql = $"DELETE FROM {def.Table} WHERE {def.IdColumn} = @id" + (def.BranchScoped ? " AND BranchId = @branchId" : "");
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         try
         {
-            return await c.ExecuteAsync(new CommandDefinition(sql, new { id, branchId }, cancellationToken: ct)) == 1;
+            return await c.ExecuteAsync(new CommandDefinition(sql, new { id, branchId }, transaction: tx, cancellationToken: ct)) == 1;
         }
         catch (SqlException ex) when (SqlErrors.IsForeignKeyViolation(ex))
         {

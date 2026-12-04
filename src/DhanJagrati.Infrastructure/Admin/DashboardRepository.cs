@@ -39,13 +39,14 @@ public sealed class MonthPoint
 }
 
 /// <summary>Branch dashboard figures for the home page.</summary>
-public sealed class DashboardRepository(IDbConnectionFactory db)
+public sealed class DashboardRepository(DbSession db)
 {
     public async Task<DashboardSummary> GetAsync(int branchId, DateOnly businessDate, CancellationToken ct)
     {
         var monthStart = new DateOnly(businessDate.Year, businessDate.Month, 1);
         var sixMonthsAgo = monthStart.AddMonths(-5);
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         using var multi = await c.QueryMultipleAsync(new CommandDefinition("""
             SELECT
               (SELECT COUNT(*) FROM loan.Member WHERE BranchId = @branchId AND IsActive = 1) AS ActiveMembers,
@@ -77,7 +78,7 @@ public sealed class DashboardRepository(IDbConnectionFactory db)
             WHERE BranchId = @branchId AND DisbursedOn BETWEEN @sixMonthsAgo AND @businessDate
             GROUP BY YEAR(DisbursedOn), MONTH(DisbursedOn)
             ORDER BY SortKey;
-            """, new { branchId, businessDate, monthStart, sixMonthsAgo }, cancellationToken: ct));
+            """, new { branchId, businessDate, monthStart, sixMonthsAgo }, transaction: tx, cancellationToken: ct));
 
         var summary = await multi.ReadSingleAsync<DashboardSummary>();
         summary.RecentLoans = (await multi.ReadAsync<RecentLoan>()).AsList();

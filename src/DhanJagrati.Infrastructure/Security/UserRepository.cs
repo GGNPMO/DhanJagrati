@@ -33,13 +33,14 @@ public sealed class UserInput
 }
 
 /// <summary>HELP/Security > User Master (administrators only).</summary>
-public sealed class UserRepository(IDbConnectionFactory db)
+public sealed class UserRepository(DbSession db)
 {
     public static readonly string[] Roles = ["ADMIN", "MANAGER", "ACCOUNTANT", "OPERATOR", "FIELD_OFFICER"];
 
     public async Task<IReadOnlyList<UserListItem>> ListAsync(CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<UserListItem>(new CommandDefinition("""
             SELECT u.UserId AS Id, u.UserName, u.DisplayName, u.RoleCode, u.DefaultBranchId, b.BranchName AS DefaultBranchName,
                    e.EmployeeCode, u.IsActive, u.MustChangePassword,
@@ -50,65 +51,71 @@ public sealed class UserRepository(IDbConnectionFactory db)
             JOIN sec.Branch b ON b.BranchId = u.DefaultBranchId
             LEFT JOIN emp.Employee e ON e.EmployeeId = u.EmployeeId
             ORDER BY u.UserName
-            """, cancellationToken: ct))).AsList();
+            """, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<int> CreateAsync(UserInput input, string passwordHash, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var employeeId = await ResolveEmployeeAsync(c, input, ct);
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var id = await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition("""
             INSERT sec.AppUser (UserName, DisplayName, PasswordHash, RoleCode, DefaultBranchId, EmployeeId, MustChangePassword, IsActive, PasswordChangedAt)
             OUTPUT INSERTED.UserId
             VALUES (@UserName, @DisplayName, @passwordHash, @RoleCode, @DefaultBranchId, @employeeId, 1, @IsActive, SYSUTCDATETIME())
             """, new { input.UserName, input.DisplayName, passwordHash, input.RoleCode, input.DefaultBranchId, employeeId, input.IsActive },
-            tx, cancellationToken: ct)), "This user name is already taken.");
+            transaction: tx, cancellationToken: ct)), "This user name is already taken.");
         await ReplaceBranchesAsync(c, tx, id, input.BranchIds, ct);
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return id;
     }
 
     public async Task<bool> UpdateAsync(int id, UserInput input, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var employeeId = await ResolveEmployeeAsync(c, input, ct);
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var updated = await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition("""
             UPDATE sec.AppUser
             SET DisplayName = @DisplayName, RoleCode = @RoleCode, DefaultBranchId = @DefaultBranchId,
                 EmployeeId = @employeeId, IsActive = @IsActive
             WHERE UserId = @id
-            """, new { id, input.DisplayName, input.RoleCode, input.DefaultBranchId, employeeId, input.IsActive }, tx, cancellationToken: ct)));
+            """, new { id, input.DisplayName, input.RoleCode, input.DefaultBranchId, employeeId, input.IsActive }, transaction: tx, cancellationToken: ct)));
         if (updated == 0) return false;
         await ReplaceBranchesAsync(c, tx, id, input.BranchIds, ct);
         // Deactivated users lose their open sessions immediately.
         if (!input.IsActive)
             await c.ExecuteAsync(new CommandDefinition(
-                "UPDATE sec.UserSession SET LogoutAt = SYSUTCDATETIME() WHERE UserId = @id AND LogoutAt IS NULL", new { id }, tx, cancellationToken: ct));
-        await tx.CommitAsync(ct);
+                "UPDATE sec.UserSession SET LogoutAt = SYSUTCDATETIME() WHERE UserId = @id AND LogoutAt IS NULL", new { id }, transaction: tx, cancellationToken: ct));
+        await scope.CommitAsync(ct);
         return true;
     }
 
     /// <summary>Admin password reset: temporary password, unlock, end the user's sessions.</summary>
     public async Task<bool> ResetPasswordAsync(int id, string passwordHash, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return await c.ExecuteAsync(new CommandDefinition("""
             UPDATE sec.AppUser
             SET PasswordHash = @passwordHash, MustChangePassword = 1, PasswordChangedAt = SYSUTCDATETIME(),
                 FailedLoginCount = 0, LockedUntil = NULL
             WHERE UserId = @id;
             UPDATE sec.UserSession SET LogoutAt = SYSUTCDATETIME() WHERE UserId = @id AND LogoutAt IS NULL;
-            """, new { id, passwordHash }, cancellationToken: ct)) > 0;
+            """, new { id, passwordHash }, transaction: tx, cancellationToken: ct)) > 0;
     }
 
     public async Task<IReadOnlyList<BranchOption>> AllBranchesAsync(CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<BranchOption>(new CommandDefinition(
             "SELECT BranchId, BranchCode, BranchName, IsHeadOffice FROM sec.Branch WHERE IsActive = 1 ORDER BY BranchName",
-            cancellationToken: ct))).AsList();
+            transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public static void Validate(UserInput input, bool isNew, Func<string?, bool> isStrongPassword, string passwordRule)
@@ -147,9 +154,9 @@ public sealed class UserRepository(IDbConnectionFactory db)
 
     private static async Task ReplaceBranchesAsync(Microsoft.Data.SqlClient.SqlConnection c, System.Data.IDbTransaction tx, int userId, int[] branchIds, CancellationToken ct)
     {
-        await c.ExecuteAsync(new CommandDefinition("DELETE FROM sec.UserBranch WHERE UserId = @userId", new { userId }, tx, cancellationToken: ct));
+        await c.ExecuteAsync(new CommandDefinition("DELETE FROM sec.UserBranch WHERE UserId = @userId", new { userId }, transaction: tx, cancellationToken: ct));
         await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition(
             "INSERT sec.UserBranch (UserId, BranchId) VALUES (@userId, @branchId)",
-            branchIds.Select(branchId => new { userId, branchId }), tx, cancellationToken: ct)));
+            branchIds.Select(branchId => new { userId, branchId }), transaction: tx, cancellationToken: ct)));
     }
 }

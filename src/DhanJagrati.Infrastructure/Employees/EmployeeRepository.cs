@@ -96,7 +96,7 @@ public sealed class EmployeeSummary
 
 public sealed record ChainLink(int Level, string AdvisorCode, string? AdvisorRank, string AdvisorName);
 
-public sealed class EmployeeRepository(IDbConnectionFactory db)
+public sealed class EmployeeRepository(DbSession db)
 {
     private static readonly string[] Columns =
     [
@@ -111,7 +111,8 @@ public sealed class EmployeeRepository(IDbConnectionFactory db)
     public async Task<IReadOnlyList<EmployeeListItem>> SearchAsync(int? branchId, string? search, bool activeOnly, CancellationToken ct)
     {
         var term = Text.Clean(search);
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<EmployeeListItem>(new CommandDefinition("""
             SELECT TOP (300) e.EmployeeId AS Id, e.EmployeeCode, e.EmployeeName, r.RankCode, e.MobileNo, e.JoiningDate,
                    i.EmployeeCode AS IntroducerCode, b.BranchName, e.IsActive
@@ -123,12 +124,13 @@ public sealed class EmployeeRepository(IDbConnectionFactory db)
               AND (@activeOnly = 0 OR e.IsActive = 1)
               AND (@term IS NULL OR e.EmployeeCode LIKE @like OR e.EmployeeName LIKE @like OR e.MobileNo LIKE @like)
             ORDER BY e.EmployeeCode
-            """, new { branchId, activeOnly, term, like = $"%{term}%" }, cancellationToken: ct))).AsList();
+            """, new { branchId, activeOnly, term, like = $"%{term}%" }, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<EmployeeDetail?> GetAsync(int branchId, int id, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return await c.QuerySingleOrDefaultAsync<EmployeeDetail>(new CommandDefinition($"""
             SELECT e.EmployeeId AS Id, e.EmployeeCode, e.BranchId, b.BranchName, i.EmployeeCode AS IntroducerCode,
                    i.EmployeeName AS IntroducerName, e.IntroducerRankNo, m.MemberNo,
@@ -138,20 +140,21 @@ public sealed class EmployeeRepository(IDbConnectionFactory db)
             LEFT JOIN emp.Employee i ON i.EmployeeId = e.IntroducerId
             LEFT JOIN loan.Member m ON m.MemberId = e.MemberId
             WHERE e.EmployeeId = @id AND e.BranchId = @branchId
-            """, new { id, branchId }, cancellationToken: ct));
+            """, new { id, branchId }, transaction: tx, cancellationToken: ct));
     }
 
     /// <summary>Lookup by advisor code in any branch (introducers, loan relationship managers).</summary>
     public async Task<EmployeeSummary?> FindByCodeAsync(string code, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return await c.QuerySingleOrDefaultAsync<EmployeeSummary>(new CommandDefinition("""
             SELECT e.EmployeeId AS Id, e.EmployeeCode, e.EmployeeName, e.BranchId, b.BranchName, r.RankNo, r.RankCode, e.IsActive
             FROM emp.Employee e
             JOIN sec.Branch b ON b.BranchId = e.BranchId
             LEFT JOIN emp.AdvisorRank r ON r.RankId = e.CurrentRankId
             WHERE e.EmployeeCode = @code
-            """, new { code = code.Trim().ToUpperInvariant() }, cancellationToken: ct));
+            """, new { code = code.Trim().ToUpperInvariant() }, transaction: tx, cancellationToken: ct));
     }
 
     public async Task<int?> NavigateAsync(int branchId, Navigate direction, string? fromCode, CancellationToken ct)
@@ -163,24 +166,28 @@ public sealed class EmployeeRepository(IDbConnectionFactory db)
             Navigate.Next => "SELECT TOP (1) EmployeeId FROM emp.Employee WHERE BranchId = @branchId AND EmployeeCode > @from ORDER BY EmployeeCode",
             _ => "SELECT TOP (1) EmployeeId FROM emp.Employee WHERE BranchId = @branchId AND EmployeeCode < @from ORDER BY EmployeeCode DESC"
         };
-        await using var c = await db.OpenAsync(ct);
-        return await c.ExecuteScalarAsync<int?>(new CommandDefinition(sql, new { branchId, from = fromCode ?? "" }, cancellationToken: ct));
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        return await c.ExecuteScalarAsync<int?>(new CommandDefinition(sql, new { branchId, from = fromCode ?? "" }, transaction: tx, cancellationToken: ct));
     }
 
     public async Task<IReadOnlyList<ChainLink>> GetParentChainAsync(int id, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<ChainLink>(new CommandDefinition("emp.usp_EmployeeParentChain", new { EmployeeId = id },
-            commandType: System.Data.CommandType.StoredProcedure, cancellationToken: ct))).AsList();
+            commandType: System.Data.CommandType.StoredProcedure, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<int> CreateAsync(int branchId, int userId, EmployeeInput input, DateOnly today, CancellationToken ct)
     {
         Normalize(input);
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var links = await ValidateAsync(c, input, today, null, ct);
 
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var code = await SqlGuard.NextNumberAsync(c, tx, "EMPLOYEE", 0, ct);
         var p = new DynamicParameters(input);
         p.AddDynamicParams(new
@@ -193,15 +200,16 @@ public sealed class EmployeeRepository(IDbConnectionFactory db)
             OUTPUT INSERTED.EmployeeId
             VALUES (@EmployeeCode, @BranchId, @CreatedBy, @IntroducerId, @IntroducerRankNo, @MemberId, {string.Join(", ", Columns.Select(col => "@" + col))})
             """;
-        var id = await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition(sql, p, tx, cancellationToken: ct)));
-        await tx.CommitAsync(ct);
+        var id = await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition(sql, p, transaction: tx, cancellationToken: ct)));
+        await scope.CommitAsync(ct);
         return id;
     }
 
     public async Task<bool> UpdateAsync(int branchId, int userId, int id, EmployeeInput input, DateOnly today, CancellationToken ct)
     {
         Normalize(input);
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var links = await ValidateAsync(c, input, today, id, ct);
 
         var p = new DynamicParameters(input);
@@ -214,16 +222,17 @@ public sealed class EmployeeRepository(IDbConnectionFactory db)
                 MemberId = @MemberId, ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @ModifiedBy
             WHERE EmployeeId = @Id AND BranchId = @BranchId
             """;
-        return await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition(sql, p, cancellationToken: ct))) == 1;
+        return await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition(sql, p, transaction: tx, cancellationToken: ct))) == 1;
     }
 
     public async Task<bool> DeleteAsync(int branchId, int id, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         try
         {
             return await c.ExecuteAsync(new CommandDefinition(
-                "DELETE FROM emp.Employee WHERE EmployeeId = @id AND BranchId = @branchId", new { id, branchId }, cancellationToken: ct)) == 1;
+                "DELETE FROM emp.Employee WHERE EmployeeId = @id AND BranchId = @branchId", new { id, branchId }, transaction: tx, cancellationToken: ct)) == 1;
         }
         catch (Microsoft.Data.SqlClient.SqlException ex) when (SqlErrors.IsForeignKeyViolation(ex))
         {

@@ -26,7 +26,7 @@ public static class LoanEndpoints
             return repo.GetAsync(s.BranchId, s.BusinessDate, ct);
         }).WithTags("Dashboard");
 
-        api.MapGet("/accounts/cash-bank-ledgers", (IDbConnectionFactory db, CancellationToken ct) => Posting.CashBankLedgersAsync(db, ct))
+        api.MapGet("/accounts/cash-bank-ledgers", (DbSession db, CancellationToken ct) => Posting.CashBankLedgersAsync(db, ct))
             .WithTags("Accounts");
 
         // ---- Loan application ----

@@ -13,6 +13,8 @@ public class MemberServiceTests
     private sealed class FakeUser : IUserContext
     {
         public int UserId => 7;
+        public string UserName => "TESTER";
+        public string RoleCode => "OPERATOR";
         public int BranchId => 1;
         public DateOnly BusinessDate => new(2026, 12, 1);
     }

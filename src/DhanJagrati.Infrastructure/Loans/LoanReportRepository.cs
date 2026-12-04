@@ -4,7 +4,7 @@ using Dapper;
 namespace DhanJagrati.Infrastructure.Loans;
 
 /// <summary>LOAN MASTER reports (7.1 - 7.5). Rows are returned as column/value maps for the generic report grid.</summary>
-public sealed class LoanReportRepository(IDbConnectionFactory db)
+public sealed class LoanReportRepository(DbSession db)
 {
     private static readonly string[] ApplicationTypes = ["APPLICATION", "SANCTION", "PAYMENT", "WITH_SAVING"];
 
@@ -42,7 +42,8 @@ public sealed class LoanReportRepository(IDbConnectionFactory db)
     /// <summary>Loans closed in the period, whether by settlement or by full repayment.</summary>
     public async Task<IReadOnlyList<IDictionary<string, object?>>> ClosuresAsync(int branchId, DateOnly from, DateOnly to, string? loanNo, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var rows = await c.QueryAsync(new CommandDefinition("""
             SELECT l.ClosedOn AS CloseDate, l.LoanNo, l.ApplicationDate, m.MemberNo, m.MemberName, l.LoanAmount, l.InterestRate,
                    l.NoOfInstallments, l.EmiAmount,
@@ -64,14 +65,15 @@ public sealed class LoanReportRepository(IDbConnectionFactory db)
             WHERE l.BranchId = @branchId AND l.Status = 'CLOSED' AND l.ClosedOn BETWEEN @from AND @to
               AND (@loanNo IS NULL OR l.LoanNo = @loanNo)
             ORDER BY l.ClosedOn, l.LoanNo
-            """, new { branchId, from, to, loanNo = Text.Clean(loanNo, upper: true) }, cancellationToken: ct));
+            """, new { branchId, from, to, loanNo = Text.Clean(loanNo, upper: true) }, transaction: tx, cancellationToken: ct));
         return rows.Select(Rows.ToDictionary).ToList();
     }
 
     private async Task<IReadOnlyList<IDictionary<string, object?>>> ProcAsync(string proc, object args, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
-        var rows = await c.QueryAsync(new CommandDefinition(proc, args, commandType: CommandType.StoredProcedure, cancellationToken: ct));
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        var rows = await c.QueryAsync(new CommandDefinition(proc, args, commandType: CommandType.StoredProcedure, transaction: tx, cancellationToken: ct));
         return rows.Select(Rows.ToDictionary).ToList();
     }
 }

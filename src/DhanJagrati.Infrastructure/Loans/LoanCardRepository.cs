@@ -47,11 +47,12 @@ public sealed class LoanCard
     public List<ScheduleRow> Schedule { get; set; } = [];
 }
 
-public sealed class LoanCardRepository(IDbConnectionFactory db)
+public sealed class LoanCardRepository(DbSession db)
 {
     public async Task<IReadOnlyList<CardSearchItem>> SearchAsync(int branchId, DateOnly? from, DateOnly? to, string? fileNo, string? loanNo, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<CardSearchItem>(new CommandDefinition("""
             SELECT TOP (300) l.LoanId, l.LoanNo, m.FileNo, m.MemberName, l.DisbursedOn, l.LoanAmount,
                    (SELECT COUNT(*) FROM loan.CardPrintLog p WHERE p.LoanId = l.LoanId) AS Prints
@@ -63,12 +64,13 @@ public sealed class LoanCardRepository(IDbConnectionFactory db)
               AND (@loanNo IS NOT NULL OR @fileNo IS NOT NULL OR l.DisbursedOn BETWEEN @from AND @to)
             ORDER BY l.DisbursedOn DESC, l.LoanNo DESC
             """, new { branchId, from, to, fileNo = Text.Clean(fileNo, upper: true), loanNo = Text.Clean(loanNo, upper: true) },
-            cancellationToken: ct))).AsList();
+            transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<LoanCard?> GetAsync(int branchId, int loanId, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         using var multi = await c.QueryMultipleAsync(new CommandDefinition("""
             SELECT l.LoanId, m.MemberId, l.LoanNo, m.FileNo, m.MemberNo, m.MemberName, m.GuardianName, m.AddressLine, m.MobileNo, m.Gender,
                    CASE WHEN m.DateOfBirth IS NULL THEN NULL ELSE
@@ -89,7 +91,7 @@ public sealed class LoanCardRepository(IDbConnectionFactory db)
 
             SELECT InstallmentNo, DueDate, EmiAmount, PrincipalAmount, InterestAmount, PrincipalPaid, InterestPaid, Status
             FROM loan.EmiSchedule WHERE LoanId = @loanId ORDER BY InstallmentNo;
-            """, new { branchId, loanId }, cancellationToken: ct));
+            """, new { branchId, loanId }, transaction: tx, cancellationToken: ct));
         var card = await multi.ReadSingleOrDefaultAsync<LoanCard>();
         if (card is null) return null;
         card.Schedule = (await multi.ReadAsync<ScheduleRow>()).AsList();
@@ -98,10 +100,11 @@ public sealed class LoanCardRepository(IDbConnectionFactory db)
 
     public async Task LogPrintAsync(int branchId, int loanId, string cardType, DateOnly printDate, int userId, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         await c.ExecuteAsync(new CommandDefinition("""
             INSERT loan.CardPrintLog (LoanId, CardType, PrintDate, PrintedBy)
             SELECT LoanId, @cardType, @printDate, @userId FROM loan.LoanApplication WHERE LoanId = @loanId AND BranchId = @branchId
-            """, new { branchId, loanId, cardType, printDate, userId }, cancellationToken: ct));
+            """, new { branchId, loanId, cardType, printDate, userId }, transaction: tx, cancellationToken: ct));
     }
 }

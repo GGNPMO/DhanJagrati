@@ -25,13 +25,14 @@ public sealed class AttendanceEntry
 }
 
 /// <summary>MASTER > Daily Attendance for the active advisors of the session branch.</summary>
-public sealed class AttendanceRepository(IDbConnectionFactory db)
+public sealed class AttendanceRepository(DbSession db)
 {
     public static readonly string[] Statuses = ["P", "A", "L", "H", "W"];
 
     public async Task<IReadOnlyList<AttendanceRow>> GetDayAsync(int branchId, DateOnly date, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<AttendanceRow>(new CommandDefinition("""
             SELECT e.EmployeeId, e.EmployeeCode, e.EmployeeName, a.Status,
                    CAST(a.InTime AS VARCHAR(8)) AS InTime, CAST(a.OutTime AS VARCHAR(8)) AS OutTime, a.Remarks
@@ -39,7 +40,7 @@ public sealed class AttendanceRepository(IDbConnectionFactory db)
             LEFT JOIN emp.Attendance a ON a.EmployeeId = e.EmployeeId AND a.AttendanceDate = @date
             WHERE e.BranchId = @branchId AND (e.IsActive = 1 OR a.EmployeeId IS NOT NULL)
             ORDER BY e.EmployeeCode
-            """, new { branchId, date }, cancellationToken: ct))).AsList();
+            """, new { branchId, date }, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     /// <summary>Upserts the given entries; an entry without status removes that day's record.</summary>
@@ -60,22 +61,24 @@ public sealed class AttendanceRepository(IDbConnectionFactory db)
         }
         v.ThrowIfAny();
 
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var ids = entries.Select(e => e.EmployeeId).Distinct().ToArray();
         var allowed = (await c.QueryAsync<int>(new CommandDefinition(
             "SELECT EmployeeId FROM emp.Employee WHERE BranchId = @branchId AND EmployeeId IN @ids",
-            new { branchId, ids }, cancellationToken: ct))).ToHashSet();
+            new { branchId, ids }, transaction: tx, cancellationToken: ct))).ToHashSet();
         if (ids.Any(id => !allowed.Contains(id)))
             throw new DomainException("Attendance can only be marked for advisors of the current branch.", 403);
 
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         foreach (var e in entries)
         {
             if (e.Status is null)
             {
                 await c.ExecuteAsync(new CommandDefinition(
                     "DELETE FROM emp.Attendance WHERE EmployeeId = @EmployeeId AND AttendanceDate = @date",
-                    new { e.EmployeeId, date }, tx, cancellationToken: ct));
+                    new { e.EmployeeId, date }, transaction: tx, cancellationToken: ct));
                 continue;
             }
             await c.ExecuteAsync(new CommandDefinition("""
@@ -89,9 +92,9 @@ public sealed class AttendanceRepository(IDbConnectionFactory db)
             {
                 e.EmployeeId, date, e.Status, userId, e.Remarks,
                 InTime = times[e.EmployeeId].In?.ToTimeSpan(), OutTime = times[e.EmployeeId].Out?.ToTimeSpan()
-            }, tx, cancellationToken: ct));
+            }, transaction: tx, cancellationToken: ct));
         }
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
     }
 
     private static TimeOnly? ParseTime(string? value, string field, FieldValidator v)

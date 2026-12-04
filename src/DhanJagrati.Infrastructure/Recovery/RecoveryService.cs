@@ -101,13 +101,14 @@ public sealed class BulkItem
 public sealed record BulkResult(int LoanId, string? LoanNo, bool Success, string Message, string? ReceiptNo);
 
 /// <summary>LOAN MASTER > Loan Recovery (single), Loan Bulk Recovery and receipt reversal.</summary>
-public sealed class RecoveryService(IDbConnectionFactory db)
+public sealed class RecoveryService(DbSession db)
 {
     private static readonly string[] Modes = ["CASH", "CHEQUE", "NEFT", "RTGS", "IMPS", "UPI", "SAVING"];
 
     public async Task<RecoveryPrefill?> PrefillAsync(int branchId, int? loanId, string? loanNo, DateOnly date, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var position = await LoanPosition.LoadAsync(c, null, branchId, loanId, loanNo, forUpdate: false, ct);
         if (position is null) return null;
         var (loan, schedule) = position.Value;
@@ -134,7 +135,8 @@ public sealed class RecoveryService(IDbConnectionFactory db)
 
     public async Task<IReadOnlyList<ReceiptHistoryItem>> HistoryAsync(int branchId, int loanId, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<ReceiptHistoryItem>(new CommandDefinition("""
             SELECT r.ReceiptNo, MIN(r.TransDate) AS TransDate, MIN(r.PaymentMode) AS PaymentMode,
                    STRING_AGG(CAST(r.InstallmentNo AS VARCHAR(10)), ', ') WITHIN GROUP (ORDER BY r.InstallmentNo) AS Installments,
@@ -148,15 +150,17 @@ public sealed class RecoveryService(IDbConnectionFactory db)
             WHERE r.LoanId = @loanId AND l.BranchId = @branchId
             GROUP BY r.ReceiptNo
             ORDER BY MIN(r.RecoveryId) DESC
-            """, new { loanId, branchId }, cancellationToken: ct))).AsList();
+            """, new { loanId, branchId }, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<RecoveryReceipt> PostAsync(int branchId, int userId, RecoveryInput input, DateOnly businessDate, DateOnly today, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
-        await using var tx = c.BeginTransaction();
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var receipt = await PostCoreAsync(c, tx, branchId, userId, input, input.TransDate ?? businessDate, today, null, ct);
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return receipt;
     }
 
@@ -225,7 +229,7 @@ public sealed class RecoveryService(IDbConnectionFactory db)
                 SELECT a.AccountId, p.DepositLedgerId FROM sav.SavingAccount a JOIN sav.SavingProduct p ON p.ProductId = a.ProductId
                 JOIN loan.LoanApplication l ON l.MemberId = a.MemberId
                 WHERE a.AccountNo = @accountNo AND a.BranchId = @branchId AND l.LoanId = @LoanId
-                """, new { accountNo, branchId, loan.LoanId }, tx, cancellationToken: ct));
+                """, new { accountNo, branchId, loan.LoanId }, transaction: tx, cancellationToken: ct));
             if (account is null)
                 throw new ValidationFailedException(new Dictionary<string, string[]> { ["savingAccountNo"] = ["Saving account of this member not found in the branch."] });
             savingAccountId = account.AccountId;
@@ -236,14 +240,14 @@ public sealed class RecoveryService(IDbConnectionFactory db)
             receiptLedger = input.LedgerId ?? map.Ledger("CASH");
             var ok = await c.ExecuteScalarAsync<int>(new CommandDefinition(
                 "SELECT COUNT(*) FROM acc.Ledger WHERE LedgerId = @receiptLedger AND IsGroup = 0 AND IsActive = 1 AND CashBankType IN ('C','B')",
-                new { receiptLedger }, tx, cancellationToken: ct));
+                new { receiptLedger }, transaction: tx, cancellationToken: ct));
             if (ok == 0) throw new ValidationFailedException(new Dictionary<string, string[]> { ["ledgerId"] = ["Select a cash or bank ledger."] });
         }
 
         var employeeId = loan.EmployeeId;
         if (input.EmployeeCode is not null)
             employeeId = await c.ExecuteScalarAsync<int?>(new CommandDefinition(
-                "SELECT EmployeeId FROM emp.Employee WHERE EmployeeCode = @EmployeeCode", new { input.EmployeeCode }, tx, cancellationToken: ct))
+                "SELECT EmployeeId FROM emp.Employee WHERE EmployeeCode = @EmployeeCode", new { input.EmployeeCode }, transaction: tx, cancellationToken: ct))
                 ?? throw new ValidationFailedException(new Dictionary<string, string[]> { ["employeeCode"] = ["Employee code not found."] });
 
         var receiptNo = await SqlGuard.NextNumberAsync(c, tx, "RECEIPT", 0, ct);
@@ -300,7 +304,7 @@ public sealed class RecoveryService(IDbConnectionFactory db)
                 currentLateFee = owed.TryGetValue(a.InstallmentNo, out var o) ? o : 0m, a.LateFee, bounce, net = a.Total + bounce,
                 input.PaymentMode, input.RefTransNo, input.ChequeNo, chequeDate = input.ChequeNo is null ? (DateOnly?)null : input.ChequeDate ?? date,
                 input.BankName, receiptNo, input.Remarks, employeeId, batchId, voucherId, savingTxnId, userId
-            }, tx, cancellationToken: ct));
+            }, transaction: tx, cancellationToken: ct));
             lines.Add(new ReceiptLine(a.InstallmentNo, transNo, a.Principal, a.Interest, a.LateFee));
         }
 
@@ -308,13 +312,13 @@ public sealed class RecoveryService(IDbConnectionFactory db)
 
         // Fully repaid -> close the loan
         var openLeft = await c.ExecuteScalarAsync<int>(new CommandDefinition(
-            "SELECT COUNT(*) FROM loan.EmiSchedule WHERE LoanId = @LoanId AND Status IN ('DUE','PARTIAL')", new { loan.LoanId }, tx, cancellationToken: ct));
+            "SELECT COUNT(*) FROM loan.EmiSchedule WHERE LoanId = @LoanId AND Status IN ('DUE','PARTIAL')", new { loan.LoanId }, transaction: tx, cancellationToken: ct));
         if (openLeft == 0)
             await c.ExecuteAsync(new CommandDefinition("""
                 UPDATE loan.LoanApplication SET Status = 'CLOSED', ClosedOn = @date, ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @userId WHERE LoanId = @LoanId;
                 INSERT loan.LoanStatusHistory (LoanId, ActionType, FromStatus, ToStatus, ActionDate, Remarks, ActionBy)
                 VALUES (@LoanId, 'CLOSE', 'APPROVED', 'CLOSED', @date, @remarks, @userId);
-                """, new { loan.LoanId, date, userId, remarks = $"Fully repaid (receipt {receiptNo})" }, tx, cancellationToken: ct));
+                """, new { loan.LoanId, date, userId, remarks = $"Fully repaid (receipt {receiptNo})" }, transaction: tx, cancellationToken: ct));
 
         return new RecoveryReceipt(receiptNo, voucherNo, date, loan.LoanId, loan.LoanNo, loan.MemberName, input.PaymentMode, lines,
             input.ChequeBounceCharges, total, openLeft == 0, savingBalance);
@@ -323,15 +327,17 @@ public sealed class RecoveryService(IDbConnectionFactory db)
     /// <summary>Reverses every line of a receipt: schedule restored, voucher cancelled, saving account re-credited.</summary>
     public async Task<string> ReverseAsync(int branchId, int userId, string receiptNo, DateOnly date, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
-        await using var tx = c.BeginTransaction();
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var rows = (await c.QueryAsync<ReversalRow>(new CommandDefinition("""
             SELECT r.RecoveryId, r.LoanId, r.InstallmentNo, r.PrincipalAmount, r.InterestAmount, r.LateFeePaid, r.NetAmount,
                    r.VoucherId, r.SavingTxnId, l.Status AS LoanStatus, l.LoanNo
             FROM loan.LoanRecovery r WITH (UPDLOCK, ROWLOCK)
             JOIN loan.LoanApplication l ON l.LoanId = r.LoanId
             WHERE r.ReceiptNo = @receiptNo AND r.IsReversed = 0 AND l.BranchId = @branchId
-            """, new { receiptNo, branchId }, tx, cancellationToken: ct))).AsList();
+            """, new { receiptNo, branchId }, transaction: tx, cancellationToken: ct))).AsList();
         if (rows.Count == 0) throw new DomainException("Receipt not found (or already reversed) in this branch.", 404);
 
         var loanId = rows[0].LoanId;
@@ -339,24 +345,24 @@ public sealed class RecoveryService(IDbConnectionFactory db)
             SELECT COUNT(*) FROM loan.LoanSettlement s
             WHERE s.LoanId = @loanId AND s.ActionType = 'CLOSE'
               AND NOT EXISTS (SELECT 1 FROM loan.LoanSettlement r WHERE r.LoanId = s.LoanId AND r.ActionType = 'REOPEN' AND r.SettlementId > s.SettlementId)
-            """, new { loanId }, tx, cancellationToken: ct));
+            """, new { loanId }, transaction: tx, cancellationToken: ct));
         if (settled > 0) throw new DomainException("The loan is closed by settlement; re-open it before reversing receipts.", 409);
 
         if (rows[0].VoucherId is { } voucherId) await Posting.CancelAsync(c, tx, voucherId, userId, ct);
 
         await LoanPosition.ApplyToScheduleAsync(c, tx, loanId, rows.Select(r => ((int)r.InstallmentNo, -r.PrincipalAmount, -r.InterestAmount, -r.LateFeePaid)), null, ct);
         await c.ExecuteAsync(new CommandDefinition("UPDATE loan.LoanRecovery SET IsReversed = 1 WHERE ReceiptNo = @receiptNo",
-            new { receiptNo }, tx, cancellationToken: ct));
+            new { receiptNo }, transaction: tx, cancellationToken: ct));
 
         var savingTxnId = rows.Select(r => r.SavingTxnId).FirstOrDefault(id => id is not null);
         if (savingTxnId is not null)
         {
             var accountId = await c.ExecuteScalarAsync<int>(new CommandDefinition(
-                "SELECT AccountId FROM sav.SavingTransaction WHERE TxnId = @savingTxnId", new { savingTxnId }, tx, cancellationToken: ct));
+                "SELECT AccountId FROM sav.SavingTransaction WHERE TxnId = @savingTxnId", new { savingTxnId }, transaction: tx, cancellationToken: ct));
             await SavingRepository.PostTxnAsync(c, tx, accountId, branchId, date, 'C', rows.Sum(r => r.NetAmount), "REVERSAL", "SYSTEM", null,
                 $"REVERSAL OF RECEIPT {receiptNo}", "RECOVERY", loanId, null, userId, ct);
             await c.ExecuteAsync(new CommandDefinition("UPDATE sav.SavingTransaction SET IsReversed = 1 WHERE TxnId = @savingTxnId",
-                new { savingTxnId }, tx, cancellationToken: ct));
+                new { savingTxnId }, transaction: tx, cancellationToken: ct));
         }
 
         if (rows[0].LoanStatus == "CLOSED")
@@ -364,9 +370,9 @@ public sealed class RecoveryService(IDbConnectionFactory db)
                 UPDATE loan.LoanApplication SET Status = 'APPROVED', ClosedOn = NULL, ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @userId WHERE LoanId = @loanId;
                 INSERT loan.LoanStatusHistory (LoanId, ActionType, FromStatus, ToStatus, ActionDate, Remarks, ActionBy)
                 VALUES (@loanId, 'REOPEN', 'CLOSED', 'APPROVED', @date, @remarks, @userId);
-                """, new { loanId, date, userId, remarks = $"Receipt {receiptNo} reversed" }, tx, cancellationToken: ct));
+                """, new { loanId, date, userId, remarks = $"Receipt {receiptNo} reversed" }, transaction: tx, cancellationToken: ct));
 
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return rows[0].LoanNo;
     }
 
@@ -374,7 +380,8 @@ public sealed class RecoveryService(IDbConnectionFactory db)
 
     public async Task<IReadOnlyList<BulkDueItem>> BulkDueAsync(int branchId, string? employeeCode, int? groupId, DateOnly from, DateOnly to, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<BulkDueItem>(new CommandDefinition("""
             SELECT l.LoanId, l.LoanNo, m.MemberNo, m.MemberName, sa.AccountNo AS SavingAccountNo, e.EmployeeCode, e.EmployeeName, g.GroupName,
                    l.EmiAmount, MIN(s.InstallmentNo) AS FirstInstallmentNo, MIN(s.DueDate) AS FirstDueDate, COUNT(*) AS DueCount,
@@ -391,7 +398,7 @@ public sealed class RecoveryService(IDbConnectionFactory db)
               AND (@groupId IS NULL OR l.GroupId = @groupId)
             GROUP BY l.LoanId, l.LoanNo, m.MemberNo, m.MemberName, sa.AccountNo, e.EmployeeCode, e.EmployeeName, g.GroupName, l.EmiAmount
             ORDER BY MIN(s.DueDate), l.LoanNo
-            """, new { branchId, employeeCode = Text.Clean(employeeCode, upper: true), groupId, from, to }, cancellationToken: ct))).AsList();
+            """, new { branchId, employeeCode = Text.Clean(employeeCode, upper: true), groupId, from, to }, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     /// <summary>One batch row, then each loan in its own transaction (a failure does not stop the others).</summary>
@@ -407,9 +414,10 @@ public sealed class RecoveryService(IDbConnectionFactory db)
         if (date > today) v.Add("paidDate", "Cannot be in the future.");
         v.ThrowIfAny();
 
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var employeeId = input.EmployeeCode is null ? null : await c.ExecuteScalarAsync<int?>(new CommandDefinition(
-            "SELECT EmployeeId FROM emp.Employee WHERE EmployeeCode = @EmployeeCode", new { input.EmployeeCode }, cancellationToken: ct));
+            "SELECT EmployeeId FROM emp.Employee WHERE EmployeeCode = @EmployeeCode", new { input.EmployeeCode }, transaction: tx, cancellationToken: ct));
         var batchId = await c.ExecuteScalarAsync<int>(new CommandDefinition("""
             INSERT loan.BulkRecoveryBatch (BranchId, PaidBranchId, EmployeeId, GroupId, DueFrom, DueTo, PaidDate, PaymentMode, SelectionMode, CreatedBy)
             OUTPUT INSERTED.BatchId
@@ -418,13 +426,14 @@ public sealed class RecoveryService(IDbConnectionFactory db)
         {
             branchId, employeeId, input.GroupId, input.DueFrom, input.DueTo, date, input.PaymentMode, userId,
             selection = input.GroupId is not null ? "GROUP" : employeeId is not null ? "ADVISOR" : "LOAN"
-        }, cancellationToken: ct));
+        }, transaction: tx, cancellationToken: ct));
 
         var results = new List<BulkResult>();
         decimal total = 0;
         foreach (var item in input.Items.GroupBy(i => i.LoanId).Select(g => new BulkItem { LoanId = g.Key, Amount = g.Sum(x => x.Amount) }))
         {
-            await using var tx = c.BeginTransaction();
+            await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
             try
             {
                 var receipt = await PostCoreAsync(c, tx, branchId, userId, new RecoveryInput
@@ -435,20 +444,20 @@ public sealed class RecoveryService(IDbConnectionFactory db)
                     LedgerId = input.LedgerId,
                     Remarks = $"BULK RECOVERY #{batchId}"
                 }, date, today, batchId, ct);
-                await tx.CommitAsync(ct);
+                await scope.CommitAsync(ct);
                 total += receipt.Total;
                 results.Add(new BulkResult(item.LoanId, receipt.LoanNo, true, $"Receipt {receipt.ReceiptNo}", receipt.ReceiptNo));
             }
             catch (Exception ex) when (ex is DomainException or ValidationFailedException)
             {
-                await tx.RollbackAsync(ct);
+                await scope.RollbackAsync(ct);
                 var message = ex is ValidationFailedException vf ? string.Join(" ", vf.Errors.SelectMany(e => e.Value)) : ex.Message;
                 results.Add(new BulkResult(item.LoanId, null, false, message, null));
             }
         }
 
         await c.ExecuteAsync(new CommandDefinition("UPDATE loan.BulkRecoveryBatch SET TotalAmount = @total WHERE BatchId = @batchId",
-            new { total, batchId }, cancellationToken: ct));
+            new { total, batchId }, transaction: tx, cancellationToken: ct));
         return results;
     }
 

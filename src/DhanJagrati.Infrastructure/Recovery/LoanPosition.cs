@@ -73,13 +73,13 @@ internal static class LoanPosition
     {
         var loan = await c.QuerySingleOrDefaultAsync<LoanHeader>(new CommandDefinition(
             string.Format(HeaderSql, forUpdate ? "WITH (UPDLOCK, ROWLOCK)" : ""),
-            new { branchId, loanId, loanNo = Text.Clean(loanNo, upper: true) }, tx, cancellationToken: ct));
+            new { branchId, loanId, loanNo = Text.Clean(loanNo, upper: true) }, transaction: tx, cancellationToken: ct));
         if (loan is null) return null;
         var schedule = (await c.QueryAsync<ScheduleState>(new CommandDefinition($"""
             SELECT InstallmentNo, DueDate, EmiAmount, PrincipalAmount, InterestAmount, PrincipalPaid, InterestPaid, LateFeePaid, Status
             FROM loan.EmiSchedule {(forUpdate ? "WITH (UPDLOCK, ROWLOCK)" : "")}
             WHERE LoanId = @LoanId ORDER BY InstallmentNo
-            """, new { loan.LoanId }, tx, cancellationToken: ct))).AsList();
+            """, new { loan.LoanId }, transaction: tx, cancellationToken: ct))).AsList();
         return (loan, schedule);
     }
 
@@ -106,5 +106,5 @@ internal static class LoanPosition
                               WHEN PrincipalPaid + @Principal + InterestPaid + @Interest > 0 THEN 'PARTIAL'
                               ELSE 'DUE' END
             WHERE LoanId = @loanId AND InstallmentNo = @InstallmentNo
-            """, parts.Select(p => new { loanId, InstallmentNo = (short)p.InstallmentNo, p.Principal, p.Interest, p.LateFee, paidDate }), tx, cancellationToken: ct));
+            """, parts.Select(p => new { loanId, InstallmentNo = (short)p.InstallmentNo, p.Principal, p.Interest, p.LateFee, paidDate }), transaction: tx, cancellationToken: ct));
 }

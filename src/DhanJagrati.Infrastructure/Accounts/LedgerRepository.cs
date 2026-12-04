@@ -51,18 +51,20 @@ public sealed class LedgerInput
 }
 
 /// <summary>ACCOUNT > Add Groups and Ledgers (chart of accounts) with per-branch opening balances.</summary>
-public sealed class LedgerRepository(IDbConnectionFactory db)
+public sealed class LedgerRepository(DbSession db)
 {
     public async Task<IReadOnlyList<AccountNatureRow>> NaturesAsync(CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<AccountNatureRow>(new CommandDefinition(
-            "SELECT NatureId, NatureCode, NatureName, ReportHead, NormalBalance FROM acc.AccountNature ORDER BY NatureId", cancellationToken: ct))).AsList();
+            "SELECT NatureId, NatureCode, NatureName, ReportHead, NormalBalance FROM acc.AccountNature ORDER BY NatureId", transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<IReadOnlyList<LedgerRow>> ListAsync(int branchId, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<LedgerRow>(new CommandDefinition("""
             SELECT l.LedgerId AS Id, l.LedgerName, l.NatureId, n.NatureName, l.IsGroup, l.ParentLedgerId, l.ReportHead, l.CashBankType,
                    l.BankAccountNo, l.IfscCode, l.IsEditable, l.IsVisibleInBranch, l.IsDefaultGroup, l.ApplySanction, l.IsSystem, l.IsActive,
@@ -73,14 +75,16 @@ public sealed class LedgerRepository(IDbConnectionFactory db)
             JOIN acc.AccountNature n ON n.NatureId = l.NatureId
             LEFT JOIN acc.LedgerOpening o ON o.LedgerId = l.LedgerId AND o.BranchId = @branchId
             ORDER BY l.IsGroup DESC, l.LedgerName
-            """, new { branchId }, cancellationToken: ct))).AsList();
+            """, new { branchId }, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<int> CreateAsync(int branchId, int userId, LedgerInput input, DateOnly businessDate, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var (natureId, reportHead) = await ValidateAsync(c, input, null, ct);
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var id = await SqlGuard.RunAsync(() => c.ExecuteScalarAsync<int>(new CommandDefinition("""
             INSERT acc.Ledger (LedgerName, NatureId, IsGroup, ParentLedgerId, ReportHead, CashBankType, BankAccountNo, IfscCode,
                                IsVisibleInBranch, IsDefaultGroup, ApplySanction, IsActive, CreatedBy)
@@ -91,19 +95,20 @@ public sealed class LedgerRepository(IDbConnectionFactory db)
         {
             input.LedgerName, natureId, input.IsGroup, input.ParentLedgerId, reportHead, input.CashBankType, input.BankAccountNo, input.IfscCode,
             input.IsVisibleInBranch, input.IsDefaultGroup, input.ApplySanction, input.IsActive, userId
-        }, tx, cancellationToken: ct)), "A ledger or group with this name already exists.");
+        }, transaction: tx, cancellationToken: ct)), "A ledger or group with this name already exists.");
         await SaveOpeningAsync(c, tx, id, branchId, input, businessDate, ct);
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return id;
     }
 
     public async Task<bool> UpdateAsync(int branchId, int id, LedgerInput input, DateOnly businessDate, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var current = await c.QuerySingleOrDefaultAsync<LedgerRow>(new CommandDefinition("""
             SELECT LedgerId AS Id, LedgerName, NatureId, IsGroup, ParentLedgerId, CashBankType, IsEditable, IsSystem
             FROM acc.Ledger WHERE LedgerId = @id
-            """, new { id }, cancellationToken: ct));
+            """, new { id }, transaction: tx, cancellationToken: ct));
         if (current is null) return false;
         if (!current.IsEditable) throw new DomainException("This is a fixed primary group and cannot be changed.", 409);
         if (input.IsGroup != current.IsGroup) throw new DomainException("A ledger cannot be turned into a group (or back).", 409);
@@ -111,7 +116,8 @@ public sealed class LedgerRepository(IDbConnectionFactory db)
             throw new DomainException("System ledgers keep their group and cash/bank type; only name, bank details and flags can change.", 409);
 
         var (natureId, reportHead) = await ValidateAsync(c, input, id, ct);
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         await SqlGuard.RunAsync(() => c.ExecuteAsync(new CommandDefinition("""
             UPDATE acc.Ledger
             SET LedgerName = @LedgerName, NatureId = @natureId, ParentLedgerId = @ParentLedgerId, ReportHead = @reportHead,
@@ -122,33 +128,35 @@ public sealed class LedgerRepository(IDbConnectionFactory db)
         {
             id, input.LedgerName, natureId, input.ParentLedgerId, reportHead, input.CashBankType, input.BankAccountNo, input.IfscCode,
             input.IsVisibleInBranch, input.IsDefaultGroup, input.ApplySanction, input.IsActive
-        }, tx, cancellationToken: ct)), "A ledger or group with this name already exists.");
+        }, transaction: tx, cancellationToken: ct)), "A ledger or group with this name already exists.");
         if (!input.IsGroup) await SaveOpeningAsync(c, tx, id, branchId, input, businessDate, ct);
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return true;
     }
 
     public async Task<bool> DeleteAsync(int id, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var info = await c.QuerySingleOrDefaultAsync<DeleteCheck>(new CommandDefinition("""
             SELECT IsSystem, IsEditable,
                    (SELECT COUNT(*) FROM acc.Ledger WHERE ParentLedgerId = @id) AS Children,
                    (SELECT COUNT(*) FROM acc.VoucherLine WHERE LedgerId = @id) AS Postings,
                    (SELECT COUNT(*) FROM acc.LedgerMapping WHERE LedgerId = @id) AS Mappings
             FROM acc.Ledger WHERE LedgerId = @id
-            """, new { id }, cancellationToken: ct));
+            """, new { id }, transaction: tx, cancellationToken: ct));
         if (info is null) return false;
         if (info.IsSystem || !info.IsEditable || info.Mappings > 0) throw new DomainException("System ledgers cannot be deleted.", 409);
         if (info.Children > 0) throw new DomainException("Move or delete the ledgers under this group first.", 409);
         if (info.Postings > 0) throw new DomainException("This ledger has postings; mark it inactive instead.", 409);
 
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         try
         {
             await c.ExecuteAsync(new CommandDefinition(
-                "DELETE FROM acc.LedgerOpening WHERE LedgerId = @id; DELETE FROM acc.Ledger WHERE LedgerId = @id;", new { id }, tx, cancellationToken: ct));
-            await tx.CommitAsync(ct);
+                "DELETE FROM acc.LedgerOpening WHERE LedgerId = @id; DELETE FROM acc.Ledger WHERE LedgerId = @id;", new { id }, transaction: tx, cancellationToken: ct));
+            await scope.CommitAsync(ct);
         }
         catch (SqlException ex) when (SqlErrors.IsForeignKeyViolation(ex))
         {
@@ -163,7 +171,7 @@ public sealed class LedgerRepository(IDbConnectionFactory db)
         if (input.OpeningBalance is null or 0)
         {
             await c.ExecuteAsync(new CommandDefinition("DELETE FROM acc.LedgerOpening WHERE LedgerId = @ledgerId AND BranchId = @branchId",
-                new { ledgerId, branchId }, tx, cancellationToken: ct));
+                new { ledgerId, branchId }, transaction: tx, cancellationToken: ct));
             return;
         }
         await c.ExecuteAsync(new CommandDefinition("""
@@ -172,7 +180,7 @@ public sealed class LedgerRepository(IDbConnectionFactory db)
             WHEN MATCHED THEN UPDATE SET OpeningBalance = @amount, BalType = @balType, OpeningDate = @date
             WHEN NOT MATCHED THEN INSERT (LedgerId, BranchId, OpeningDate, OpeningBalance, BalType) VALUES (@ledgerId, @branchId, @date, @amount, @balType);
             """, new { ledgerId, branchId, amount = input.OpeningBalance, balType = input.OpeningBalType, date = input.OpeningDate ?? businessDate },
-            tx, cancellationToken: ct));
+            transaction: tx, cancellationToken: ct));
     }
 
     /// <summary>Normalises the input; nature and report head come from the parent group when there is one.</summary>

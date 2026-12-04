@@ -98,22 +98,24 @@ public sealed record SavingStatement(decimal OpeningBalance, IReadOnlyList<State
 public sealed record SavingTxnResult(long TxnId, string TxnNo, decimal BalanceAfter);
 
 /// <summary>Saving module: accounts, deposits/withdrawals, statement. Each money movement posts a voucher.</summary>
-public sealed class SavingRepository(IDbConnectionFactory db)
+public sealed class SavingRepository(DbSession db)
 {
     private static readonly string[] CashModes = ["CASH", "CHEQUE", "NEFT", "RTGS", "IMPS", "UPI"];
 
     public async Task<IReadOnlyList<SavingProductRow>> ProductsAsync(CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<SavingProductRow>(new CommandDefinition(
             "SELECT ProductId, ProductCode, ProductName, InterestRate, MinOpeningDeposit, MinBalance, AllowWithdrawal FROM sav.SavingProduct WHERE IsActive = 1 ORDER BY ProductCode",
-            cancellationToken: ct))).AsList();
+            transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<IReadOnlyList<SavingListItem>> SearchAsync(int branchId, string? search, string? memberNo, CancellationToken ct)
     {
         var term = Text.Clean(search);
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return (await c.QueryAsync<SavingListItem>(new CommandDefinition("""
             SELECT TOP (200) a.AccountId AS Id, a.AccountNo, m.MemberNo, m.MemberName, p.ProductCode, a.CurrentBalance, a.Status, a.OpenDate
             FROM sav.SavingAccount a JOIN loan.Member m ON m.MemberId = a.MemberId JOIN sav.SavingProduct p ON p.ProductId = a.ProductId
@@ -121,18 +123,20 @@ public sealed class SavingRepository(IDbConnectionFactory db)
               AND (@memberNo IS NULL OR m.MemberNo = @memberNo)
               AND (@term IS NULL OR a.AccountNo LIKE @like OR m.MemberNo LIKE @like OR m.MemberName LIKE @like)
             ORDER BY a.AccountId DESC
-            """, new { branchId, term, like = $"%{term}%", memberNo = Text.Clean(memberNo, upper: true) }, cancellationToken: ct))).AsList();
+            """, new { branchId, term, like = $"%{term}%", memberNo = Text.Clean(memberNo, upper: true) }, transaction: tx, cancellationToken: ct))).AsList();
     }
 
     public async Task<SavingAccountDetail?> GetAsync(int branchId, int id, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return await GetAsync(c, null, branchId, id, null, ct);
     }
 
     public async Task<SavingAccountDetail?> FindByNumberAsync(int branchId, string accountNo, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         return await GetAsync(c, null, branchId, null, Text.Clean(accountNo, upper: true), ct);
     }
 
@@ -149,7 +153,7 @@ public sealed class SavingRepository(IDbConnectionFactory db)
             LEFT JOIN loan.Member jm ON jm.MemberId = a.JointMemberId
             LEFT JOIN emp.Employee e ON e.EmployeeId = a.EmployeeId
             WHERE a.BranchId = @branchId AND (a.AccountId = @id OR a.AccountNo = @accountNo)
-            """, new { branchId, id, accountNo }, tx, cancellationToken: ct));
+            """, new { branchId, id, accountNo }, transaction: tx, cancellationToken: ct));
 
     public async Task<int> OpenAsync(int branchId, int userId, SavingAccountInput input, DateOnly today, CancellationToken ct)
     {
@@ -169,14 +173,15 @@ public sealed class SavingRepository(IDbConnectionFactory db)
         v.MaxLength(input.NomineeName, 100, "nomineeName");
         v.ThrowIfAny();
 
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var refs = await c.QuerySingleAsync<OpenRefs>(new CommandDefinition("""
             SELECT (SELECT MemberId FROM loan.Member WHERE MemberNo = @MemberNo AND BranchId = @branchId AND IsActive = 1) AS MemberId,
                    (SELECT MemberId FROM loan.Member WHERE MemberNo = @JointMemberNo) AS JointMemberId,
                    (SELECT EmployeeId FROM emp.Employee WHERE EmployeeCode = @EmployeeCode AND IsActive = 1) AS EmployeeId,
                    p.MinOpeningDeposit, p.DepositLedgerId, p.IsActive AS ProductActive
             FROM (SELECT 1 AS x) d LEFT JOIN sav.SavingProduct p ON p.ProductId = @ProductId
-            """, new { input.MemberNo, input.JointMemberNo, input.EmployeeCode, input.ProductId, branchId }, cancellationToken: ct));
+            """, new { input.MemberNo, input.JointMemberNo, input.EmployeeCode, input.ProductId, branchId }, transaction: tx, cancellationToken: ct));
         if (refs.MemberId is null) v.Add("memberNo", "Active member not found in this branch.");
         if (input.JointMemberNo is not null && refs.JointMemberId is null) v.Add("jointMemberNo", "Member not found.");
         if (input.EmployeeCode is not null && refs.EmployeeId is null) v.Add("employeeCode", "Active employee not found.");
@@ -185,20 +190,21 @@ public sealed class SavingRepository(IDbConnectionFactory db)
         v.ThrowIfAny();
 
         var openDate = input.OpenDate ?? today;
-        await using var tx = c.BeginTransaction();
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var accountNo = await SqlGuard.NextNumberAsync(c, tx, "SAVING_ACCOUNT", branchId, ct);
         var accountId = await c.ExecuteScalarAsync<int>(new CommandDefinition("""
             INSERT sav.SavingAccount (AccountNo, BranchId, MemberId, JointMemberId, ProductId, OpenDate, EmployeeId, NomineeName, NomineeRelationId, CreatedBy)
             OUTPUT INSERTED.AccountId
             VALUES (@accountNo, @branchId, @MemberId, @JointMemberId, @ProductId, @openDate, @EmployeeId, @NomineeName, @NomineeRelationId, @userId)
             """, new { accountNo, branchId, refs.MemberId, refs.JointMemberId, input.ProductId, openDate, refs.EmployeeId, input.NomineeName, input.NomineeRelationId, userId },
-            tx, cancellationToken: ct));
+            transaction: tx, cancellationToken: ct));
 
         if (input.OpeningDeposit > 0)
             await CashTransactionAsync(c, tx, branchId, userId, accountId, accountNo, refs.DepositLedgerId!.Value, "OPENING", 'C',
                 input.OpeningDeposit, openDate, input.PaymentMode, input.LedgerId, input.ChequeNo, "ACCOUNT OPENING DEPOSIT", ct);
 
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return accountId;
     }
 
@@ -219,39 +225,43 @@ public sealed class SavingRepository(IDbConnectionFactory db)
         v.MaxLength(input.Narration, 300, "narration");
         v.ThrowIfAny();
 
-        await using var c = await db.OpenAsync(ct);
-        await using var tx = c.BeginTransaction();
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
+        await using var scope = await db.BeginAsync(ct);
+            tx = db.Transaction;
         var account = await GetAsync(c, tx, branchId, accountId, null, ct) ?? throw new DomainException("Account not found in this branch.", 404);
         if (input.TxnType == "WITHDRAWAL" && !account.AllowWithdrawal) throw new DomainException("This product does not allow withdrawals.", 409);
         if (date < account.OpenDate) throw new DomainException("Date is before the account opening date.", 400);
         var depositLedger = await c.ExecuteScalarAsync<int>(new CommandDefinition(
-            "SELECT DepositLedgerId FROM sav.SavingProduct WHERE ProductId = @ProductId", new { account.ProductId }, tx, cancellationToken: ct));
+            "SELECT DepositLedgerId FROM sav.SavingProduct WHERE ProductId = @ProductId", new { account.ProductId }, transaction: tx, cancellationToken: ct));
 
         var result = await CashTransactionAsync(c, tx, branchId, userId, accountId, account.AccountNo, depositLedger, input.TxnType!,
             input.TxnType == "DEPOSIT" ? 'C' : 'D', input.Amount, date, input.PaymentMode!, input.LedgerId, input.ChequeNo, input.Narration, ct);
-        await tx.CommitAsync(ct);
+        await scope.CommitAsync(ct);
         return result;
     }
 
     public async Task<bool> CloseAsync(int branchId, int userId, int accountId, DateOnly date, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var updated = await c.ExecuteAsync(new CommandDefinition("""
             UPDATE sav.SavingAccount SET Status = 'CLOSED', ClosedOn = @date, ModifiedAt = SYSUTCDATETIME(), ModifiedBy = @userId
             WHERE AccountId = @accountId AND BranchId = @branchId AND Status <> 'CLOSED' AND CurrentBalance = 0
-            """, new { accountId, branchId, date, userId }, cancellationToken: ct));
+            """, new { accountId, branchId, date, userId }, transaction: tx, cancellationToken: ct));
         if (updated == 0) throw new DomainException("Only an open account with zero balance can be closed. Withdraw the balance first.", 409);
         return true;
     }
 
     public async Task<SavingStatement> StatementAsync(int branchId, int accountId, DateOnly from, DateOnly to, CancellationToken ct)
     {
-        await using var c = await db.OpenAsync(ct);
+        var c = await db.OpenAsync(ct);
+        var tx = db.Transaction;
         var owned = await c.ExecuteScalarAsync<int>(new CommandDefinition(
-            "SELECT COUNT(*) FROM sav.SavingAccount WHERE AccountId = @accountId AND BranchId = @branchId", new { accountId, branchId }, cancellationToken: ct));
+            "SELECT COUNT(*) FROM sav.SavingAccount WHERE AccountId = @accountId AND BranchId = @branchId", new { accountId, branchId }, transaction: tx, cancellationToken: ct));
         if (owned == 0) throw new DomainException("Account not found in this branch.", 404);
         using var multi = await c.QueryMultipleAsync(new CommandDefinition("sav.usp_SavingStatement",
-            new { AccountId = accountId, FromDate = from, ToDate = to }, commandType: CommandType.StoredProcedure, cancellationToken: ct));
+            new { AccountId = accountId, FromDate = from, ToDate = to }, commandType: CommandType.StoredProcedure, transaction: tx, cancellationToken: ct));
         var opening = await multi.ReadSingleAsync<decimal>();
         var lines = (await multi.ReadAsync<StatementLine>()).AsList();
         return new SavingStatement(opening, lines);
@@ -301,13 +311,13 @@ public sealed class SavingRepository(IDbConnectionFactory db)
             FROM sav.SavingAccount a JOIN sav.SavingProduct p ON p.ProductId = a.ProductId
             WHERE a.AccountId = @accountId AND a.Status = 'ACTIVE'
               AND (@delta >= 0 OR a.CurrentBalance + @delta >= CASE WHEN @txnType = 'REVERSAL' THEN 0 ELSE p.MinBalance END)
-            """, new { accountId, delta, userId, txnType }, tx, cancellationToken: ct));
+            """, new { accountId, delta, userId, txnType }, transaction: tx, cancellationToken: ct));
         if (balance is null)
         {
             var info = await c.QuerySingleOrDefaultAsync<AccountState>(new CommandDefinition("""
                 SELECT a.Status, a.CurrentBalance, p.MinBalance FROM sav.SavingAccount a JOIN sav.SavingProduct p ON p.ProductId = a.ProductId
                 WHERE a.AccountId = @accountId
-                """, new { accountId }, tx, cancellationToken: ct));
+                """, new { accountId }, transaction: tx, cancellationToken: ct));
             throw info is null || info.Status != "ACTIVE"
                 ? new DomainException($"Saving account is {info?.Status ?? "missing"}.", 409)
                 : new DomainException($"Insufficient balance: available {info.CurrentBalance - info.MinBalance:0.00} (minimum balance {info.MinBalance:0.00}).", 409);
@@ -324,7 +334,7 @@ public sealed class SavingRepository(IDbConnectionFactory db)
         {
             txnNo, accountId, date, branchId, txnType, direction = direction.ToString(), amount, balance, paymentMode,
             chequeNo, chequeDate = chequeNo is null ? (DateOnly?)null : date, narration, sourceModule, sourceId, voucherId, userId
-        }, tx, cancellationToken: ct));
+        }, transaction: tx, cancellationToken: ct));
         return new SavingTxnResult(txnId, txnNo, balance.Value);
     }
 

@@ -29,6 +29,9 @@ public static class DependencyInjection
     {
         DapperSetup.Configure();
         services.AddSingleton<IDbConnectionFactory>(new SqlConnectionFactory(options.ConnectionString));
+        services.AddScoped<DbSession>();
+        services.AddScoped<IUnitOfWork>(sp => sp.GetRequiredService<DbSession>());
+        services.AddScoped<INumberSeries>(sp => sp.GetRequiredService<DbSession>());
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<IClock>(sp => new BusinessClock(sp.GetRequiredService<TimeProvider>(), options.TimeZoneId));
         services.AddSingleton<IFileStore>(new FileStore(options.UploadPath));
